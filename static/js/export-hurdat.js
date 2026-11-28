@@ -129,7 +129,7 @@ function generateHURDATString(data) {
         const date = '20240131'; // sample date
         const time = ((index % 4) * 600).toString().padStart(4, '0');
 
-        const windKnots = convertSpeed(point.speed, 'kph', 'kt');
+        const windKnots = point.speed;
         const status = getStatusCode(point.stage, windKnots);
 
         const lat = formatCoordinate(point.latitude);

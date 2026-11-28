@@ -21,7 +21,16 @@ function parseAtcf(data) {
             return;
         }
 
-        const cols = line.split(", ");
+        const cols = line.split(",").map(column => column.trim());
+        if (cols.length <= 10) {
+            throw new Error("ATCF row has fewer than 11 columns");
+        }
+
+        const coordinate = (value) => {
+            const match = value.match(/^(\d+)([NSEW])$/i);
+            if (!match) throw new Error(`Invalid ATCF coordinate: ${value}`);
+            return `${(Number(match[1]) / 10).toFixed(1)}${match[2].toUpperCase()}`;
+        };
 
         parsed.push(
             {
@@ -29,12 +38,13 @@ function parseAtcf(data) {
                 shape: getAtcfShape(cols[10]),
                 category: speedToCat(Number(cols[8])),
                 speed: Number(cols[8]),
-                latitude: cols[6].slice(0, -2) + "." + cols[6].slice(-2),
-                longitude: cols[7].slice(0, -2) + "." + cols[7].slice(-2),
+                latitude: coordinate(cols[6]),
+                longitude: coordinate(cols[7]),
                 stage: cols[10].trim(),
             }
         )
     });
 
+    if (!parsed.length) throw new Error("No ATCF track points were found");
     return parsed;
 }

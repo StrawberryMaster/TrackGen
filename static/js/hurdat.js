@@ -17,19 +17,23 @@ function parseHurdat(data) {
 
     const parsed = [];
     let uniqueId = "";
+    let stormName = "";
     lines.forEach(line => {
         if (line.trim() === '') {
             return;
         }
         
-        const cols = line.split(", ");
+        const cols = line.split(",").map(column => column.trim());
+        while (cols[cols.length - 1] === "") cols.pop();
 
         if (cols.length === 3) {
             uniqueId = cols[0];
+            stormName = cols[1];
         } else {
             parsed.push(
                 {
                     name: uniqueId,
+                    stormName,
                     shape: getHurdatShape(cols[3]),
                     category: speedToCat(Number(cols[6])),
                     speed: Number(cols[6]),

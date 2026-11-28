@@ -62,31 +62,33 @@ function exportData() {
     }
 }
 
+function getExportFile(format = 'json') {
+    const data = exportData();
+    if (!Array.isArray(data) || !data.length) {
+        throw new Error('No valid data to export');
+    }
+
+    if (format === 'hurdat') {
+        return {
+            content: generateHURDATString(data),
+            fileExtension: 'txt',
+            mimeType: 'text/plain'
+        };
+    }
+
+    const shouldCompress = document.querySelector("#compress-json")?.checked;
+    return {
+        content: JSON.stringify(data, null, shouldCompress ? 0 : 2),
+        fileExtension: 'json',
+        mimeType: 'application/json'
+    };
+}
+
 // download the track data
 async function downloadTrackData(format = 'json') {
     try {
         const stormName = document.querySelector(".name").value?.trim() || 'storm_data';
-        const data = exportData();
-
-        // validate the data before creating a blob
-        if (!Array.isArray(data) || !data.length) {
-            throw new Error('No valid data to export');
-        }
-
-        let content;
-        let fileExtension;
-        let mimeType;
-
-        if (format === 'hurdat') {
-            content = generateHURDATString(data);
-            fileExtension = 'txt';
-            mimeType = 'text/plain';
-        } else {
-            const shouldCompress = document.querySelector("#compress-json")?.checked;
-            content = JSON.stringify(data, null, shouldCompress ? 0 : 2);
-            fileExtension = 'json';
-            mimeType = 'application/json';
-        }
+        const { content, fileExtension, mimeType } = getExportFile(format);
 
         const blob = new Blob([content], { type: mimeType });
         const url = URL.createObjectURL(blob);
@@ -106,53 +108,39 @@ async function downloadTrackData(format = 'json') {
     }
 }
 
-// basic import functionality
-async function importData() {
-    const input = document.createElement("input");
-    input.type = "file";
-    input.accept = "application/json";
-
-    input.addEventListener("change", async () => {
+async function copyTextToClipboard(text) {
+    if (navigator.clipboard?.writeText) {
         try {
-            const file = input.files?.[0];
-            if (!file) return;
-
-            const data = await readFileAsJSON(file);
-            const normalizedData = normalizeImportData(data);
-
-            if (normalizedData.length === 1) {
-                // if single track, import directly
-                if (validateImportData(normalizedData[0])) {
-                    await importPoints(normalizedData[0]);
-                    console.log(SUCCESS_MESSAGES.import, normalizedData[0]);
-                }
-            } else if (normalizedData.length > 1) {
-                // if multiple tracks, show selector
-                showTrackSelector(normalizedData);
-            }
+            await navigator.clipboard.writeText(text);
+            return;
         } catch (error) {
-            console.error('Zamn! Error importing data:', error);
-            alert('Failed to import data. Please check the file format; it should be a valid JSON file.');
+            console.warn('Clipboard API unavailable; trying the browser copy fallback', error);
         }
-    });
+    }
 
-    input.click();
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.style.cssText = 'position:fixed;opacity:0;pointer-events:none;';
+    document.body.appendChild(textarea);
+    textarea.select();
+    let copied = false;
+    try {
+        copied = document.execCommand('copy');
+    } finally {
+        textarea.remove();
+    }
+    if (!copied) throw new Error('Clipboard access is unavailable');
 }
 
-// read our file as JSON
-function readFileAsJSON(file) {
-    return new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => {
-            try {
-                resolve(JSON.parse(reader.result));
-            } catch (error) {
-                reject(new Error('Invalid JSON format'));
-            }
-        };
-        reader.onerror = () => reject(new Error('Failed to read file'));
-        reader.readAsText(file);
-    });
+async function copyTrackData(format = 'json') {
+    try {
+        const { content } = getExportFile(format);
+        await copyTextToClipboard(content);
+        alert('Track data copied to clipboard.');
+    } catch (error) {
+        console.error('Zamn! Error copying data:', error);
+        alert('Failed to copy data. Please check clipboard permissions and try again.');
+    }
 }
 
 // normalize the imported data to a standard format
@@ -169,21 +157,149 @@ function normalizeImportData(data) {
     throw new Error('Invalid data format: expected an array or an object with a "tracks" property.');
 }
 
-// so we can validate the imported data
+function normalizeImportCoordinate(value, maximum, positiveDirection, negativeDirection) {
+    const coordinate = String(value).trim().replace(/[°\s]/g, '');
+    const match = coordinate.match(/^([+-]?\d+(?:\.\d+)?)([NSEW])?$/i);
+    if (!match) throw new Error(`Invalid coordinate: ${value}`);
+
+    const numericValue = Number(match[1]);
+    const direction = match[2]?.toUpperCase() ||
+        (numericValue < 0 ? negativeDirection : positiveDirection);
+    if (![positiveDirection, negativeDirection].includes(direction)) {
+        throw new Error(`Invalid coordinate direction: ${value}`);
+    }
+
+    const absoluteValue = Math.abs(numericValue);
+    if (absoluteValue > maximum) throw new Error(`Coordinate is out of range: ${value}`);
+    return `${absoluteValue}${direction}`;
+}
+
+function normalizeImportStage(stage) {
+    const value = String(stage || '').trim().toLowerCase();
+    if (value.includes('extra') || ['ex', 'et', 'lo', 'wv', 'db', 'ds', 'md', 'in'].includes(value)) {
+        return 'Extratropical cyclone';
+    }
+    if (value.includes('sub') || ['sd', 'ss'].includes(value)) {
+        return 'Subtropical cyclone';
+    }
+    return 'Tropical cyclone';
+}
+
+function normalizeTrackForImport(track) {
+    if (!Array.isArray(track) || !track.length) {
+        throw new Error('Invalid data: expected a non-empty track');
+    }
+
+    return track.map((point, index) => {
+        if (!point || typeof point !== 'object') {
+            throw new Error(`Invalid point ${index + 1}`);
+        }
+        const speed = Number(point.speed);
+        if (!Number.isFinite(speed)) {
+            throw new Error(`Invalid wind speed in point ${index + 1}`);
+        }
+
+        return {
+            name: String(point.stormName || point.name || ''),
+            latitude: normalizeImportCoordinate(point.latitude, 90, 'N', 'S'),
+            longitude: normalizeImportCoordinate(point.longitude, 180, 'E', 'W'),
+            speed: speed === -999 ? 0 : Math.max(0, speed),
+            stage: normalizeImportStage(point.stage)
+        };
+    });
+}
+
+function parseImportText(text, format) {
+    if (!text.trim()) throw new Error('Paste data or choose a file to import.');
+
+    if (format === 'json') {
+        const tracks = normalizeImportData(JSON.parse(text));
+        return tracks.map(normalizeTrackForImport);
+    }
+
+    const importParsers = {
+        hurdat: parseHurdat,
+        atcf: parseAtcf,
+        ibtracs: parseIbtracs,
+        rsmc: parseRsmc,
+        storms: parseStorms
+    };
+    const parser = importParsers[format];
+    if (!parser) throw new Error(`Unsupported file format: ${format}`);
+
+    const parsedPoints = parser(text.trim());
+    if (!Array.isArray(parsedPoints) || !parsedPoints.length) {
+        throw new Error('No track points were found in the selected file.');
+    }
+
+    const tracksByName = new Map();
+    parsedPoints.forEach(point => {
+        const name = point.stormName || point.name || 'Imported track';
+        if (!tracksByName.has(name)) tracksByName.set(name, []);
+        tracksByName.get(name).push({ ...point, name });
+    });
+    return Array.from(tracksByName.values(), normalizeTrackForImport);
+}
+
+function importData() {
+    const dialog = document.querySelector('#import-dialog');
+    document.querySelector('#import-status').textContent = '';
+    document.querySelector('#import-text').value = '';
+    document.querySelector('#import-file').value = '';
+    dialog.showModal();
+}
+
+document.querySelector('#import-file').addEventListener('change', async (event) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+
+    try {
+        document.querySelector('#import-text').value = await file.text();
+        const extension = file.name.split('.').pop()?.toLowerCase();
+        const format = {
+            json: 'json',
+            hurdat: 'hurdat',
+            atcf: 'atcf',
+            ibtracs: 'ibtracs',
+            rsmc: 'rsmc',
+            storms: 'storms'
+        }[extension];
+        if (format) document.querySelector('#import-format').value = format;
+        document.querySelector('#import-status').textContent = `Loaded ${file.name}.`;
+    } catch (error) {
+        document.querySelector('#import-status').textContent = `Could not read file: ${error.message}`;
+    }
+});
+
+document.querySelector('#import-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const status = document.querySelector('#import-status');
+    try {
+        const tracks = parseImportText(
+            document.querySelector('#import-text').value,
+            document.querySelector('#import-format').value
+        );
+        if (tracks.length === 1) {
+            await importPoints(tracks[0]);
+            console.log(SUCCESS_MESSAGES.import, tracks[0]);
+        } else {
+            showTrackSelector(tracks);
+        }
+        document.querySelector('#import-dialog').close();
+    } catch (error) {
+        console.error('Zamn! Error importing data:', error);
+        status.textContent = `Import failed: ${error.message}`;
+    }
+});
+
+document.querySelector('#cancel-import').addEventListener('click', () => {
+    document.querySelector('#import-dialog').close();
+});
+
 function validateImportData(data) {
     if (!Array.isArray(data) || !data.length) {
         throw new Error('Invalid data: expected a non-empty array');
     }
-
-    const requiredFields = ['name', 'latitude', 'longitude', 'speed', 'stage'];
-    data.forEach((point, index) => {
-        requiredFields.forEach(field => {
-            if (!(field in point)) {
-                throw new Error(`Missing ${field} in point ${index + 1}`);
-            }
-        });
-    });
-
     return true;
 }
 
@@ -253,7 +369,9 @@ function showTrackSelector(tracks) {
 // import the points into the form
 async function importPoints(data) {
     const inputs = document.querySelector("#inputs");
-    let newInputs = document.querySelector(".point");
+    const template = document.querySelector(".point").cloneNode(true);
+    const speedUnit = template.querySelector("select.speed").value || 'kph';
+    inputs.replaceChildren();
 
     function populatePoint(pointData, pointElement) {
         // storm name
@@ -264,41 +382,34 @@ async function importPoints(data) {
         const latSelect = pointElement.querySelector("select.latitude");
         const lat = pointData.latitude;
         latInput.value = lat.replace(/[NS]$/, '');
-        latSelect.selectedIndex = lat.endsWith('S') ? 1 : 0;
-        latSelect.setAttribute("data-selected", lat.slice(-1));
+        latSelect.value = lat.endsWith('S') ? '°S' : '°N';
+        latSelect.setAttribute("data-selected", latSelect.value);
 
         const lonInput = pointElement.querySelector("input.longitude");
         const lonSelect = pointElement.querySelector("select.longitude");
         const lon = pointData.longitude;
         lonInput.value = lon.replace(/[EW]$/, '');
-        lonSelect.selectedIndex = lon.endsWith('W') ? 1 : 0;
-        lonSelect.setAttribute("data-selected", lon.slice(-1));
+        lonSelect.value = lon.endsWith('W') ? '°W' : '°E';
+        lonSelect.setAttribute("data-selected", lonSelect.value);
 
         // storm speed
         const speedInput = pointElement.querySelector("input.speed");
         const speedSelect = pointElement.querySelector("select.speed");
-        const unit = getSelectedValue(speedSelect);
-        speedInput.value = convertSpeed(pointData.speed, 'knots', unit);
+        speedSelect.value = speedUnit;
+        speedSelect.setAttribute("data-selected", speedUnit);
+        speedInput.value = convertSpeed(pointData.speed, 'knots', speedUnit);
 
         // storm category
         const stageSelect = pointElement.querySelector(".stage");
         stageSelect.value = pointData.stage;
         stageSelect.setAttribute("data-selected", pointData.stage);
-
-        if (typeof handle_removal === 'function') {
-            handle_removal(pointElement.querySelector(".remove"));
-        }
     }
 
-    // first point
-    populatePoint(data[0], newInputs);
-
-    // remaining points
     const fragment = document.createDocumentFragment();
-    for (let i = 1; i < data.length; i++) {
-        const clonedInputs = newInputs.cloneNode(true);
-        populatePoint(data[i], clonedInputs);
-        fragment.appendChild(clonedInputs);
+    for (const pointData of data) {
+        const pointElement = template.cloneNode(true);
+        populatePoint(pointData, pointElement);
+        fragment.appendChild(pointElement);
     }
     inputs.appendChild(fragment);
 
@@ -306,6 +417,9 @@ async function importPoints(data) {
     const lastPoint = inputs.lastElementChild;
     if (lastPoint) {
         lastPoint.scrollIntoView({ behavior: 'smooth' });
+    }
+    if (document.querySelector('#autosave')?.checked && typeof saveAutosaveData === 'function') {
+        saveAutosaveData(collectInputData());
     }
 }
 
@@ -324,6 +438,16 @@ document.querySelector("#export-hurdat")?.addEventListener("click", async () => 
     const options = document.querySelector("#export-options");
     options.classList.remove("show");
     await downloadTrackData('hurdat');
+});
+
+document.querySelector("#copy-standard")?.addEventListener("click", async () => {
+    document.querySelector("#export-options").classList.remove("show");
+    await copyTrackData('json');
+});
+
+document.querySelector("#copy-hurdat")?.addEventListener("click", async () => {
+    document.querySelector("#export-options").classList.remove("show");
+    await copyTrackData('hurdat');
 });
 
 document.querySelector("#import-data")?.addEventListener("click", importData);

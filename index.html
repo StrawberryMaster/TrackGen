@@ -223,6 +223,10 @@
 									<ion-icon name="document-outline" aria-hidden="true"></ion-icon>
 									<span>Standard JSON</span>
 								</button>
+								<button type="button" id="copy-standard">
+									<ion-icon name="copy-outline" aria-hidden="true"></ion-icon>
+									<span>Copy JSON</span>
+								</button>
 								<div class="compress-option">
 									<input type="checkbox" id="compress-json" checked>
 									<label for="compress-json">Compress JSON</label>
@@ -231,12 +235,16 @@
 									<ion-icon name="document-text-outline" aria-hidden="true"></ion-icon>
 									<span>HURDAT Format</span>
 								</button>
+								<button type="button" id="copy-hurdat">
+									<ion-icon name="copy-outline" aria-hidden="true"></ion-icon>
+									<span>Copy HURDAT</span>
+								</button>
 							</div>
 						</div>
 					</div>
 					<div class="import-column">
 						<button type="button" id="import-data">
-							<ion-icon name="download-outline" aria-hidden="true"></ion-icon>
+							<ion-icon name="cloud-upload-outline" aria-hidden="true"></ion-icon>
 							<span>Import Data</span>
 						</button>
 					</div>
@@ -400,6 +408,29 @@
 		</div>
 
 	</main>
+
+	<dialog id="import-dialog" aria-labelledby="import-dialog-title">
+		<form id="import-form">
+			<h2 id="import-dialog-title">Import track data</h2>
+			<label for="import-format">File format:</label>
+			<select id="import-format">
+				<option value="json">Standard JSON</option>
+				<option value="hurdat">HURDAT</option>
+				<option value="atcf">ATCF</option>
+				<option value="ibtracs">IBTrACS</option>
+				<option value="rsmc">RSMC</option>
+				<option value="storms">STORMS</option>
+			</select>
+			<label for="import-text">Paste data or select a file:</label>
+			<textarea id="import-text" rows="10" spellcheck="false"></textarea>
+			<input type="file" id="import-file" accept=".json,.txt,.dat,.csv,.hurdat,.atcf,.ibtracs,.rsmc,.storms,text/plain,application/json">
+			<div id="import-status" role="status" aria-live="polite"></div>
+			<div class="import-dialog-actions">
+				<button type="submit">Import</button>
+				<button type="button" id="cancel-import">Cancel</button>
+			</div>
+		</form>
+	</dialog>
 
 	<div id="image-container" class="hidden">
 		<img id="loader" src="static/media/cyclone.png" alt="loading" loading="lazy" />

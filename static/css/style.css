@@ -782,7 +782,7 @@ ion-icon+span {
 }
 
 #export-options.show {
-	max-height: 200px;
+	max-height: 300px;
 	padding: .5rem;
 }
 
@@ -823,6 +823,118 @@ ion-icon+span {
 	text-overflow: ellipsis;
 	white-space: nowrap;
 	width: 100%;
+}
+
+#import-dialog {
+	background: var(--background-3);
+	border: 1px solid var(--foreground-1);
+	border-radius: .5rem;
+	box-shadow: 0 0 1rem rgba(0, 0, 0, .4);
+	color: var(--foreground-1);
+	left: 50%;
+	max-height: 90vh;
+	max-height: 90dvh;
+	max-width: 90vw;
+	overflow-y: auto;
+	padding: 1.25rem;
+	position: fixed;
+	top: 50%;
+	transform: translate(-50%, -50%);
+	width: min(36rem, 90vw);
+	margin: 0;
+}
+
+#import-dialog::backdrop {
+	background: rgba(0, 0, 0, .65);
+}
+
+#import-form {
+	display: grid;
+	gap: .6rem;
+}
+
+#import-form h2 {
+	margin: 0 0 .25rem;
+	text-align: center;
+}
+
+#import-form select,
+#import-form textarea,
+#import-form input[type="file"] {
+	box-sizing: border-box;
+	max-width: 100%;
+	width: 100%;
+}
+
+#import-form select,
+#import-form textarea {
+	background: #fff;
+	border: 1px solid var(--background-1);
+	border-radius: .25rem;
+	color: #111;
+	font: inherit;
+	padding: .55rem;
+}
+
+#import-form textarea {
+	min-height: 10rem;
+	max-height: 32vh;
+	min-height: 8rem;
+	resize: vertical;
+}
+
+#import-form input[type="file"] {
+	background: transparent;
+	border: 0;
+	color: var(--foreground-1);
+	font: inherit;
+}
+
+#import-form input[type="file"]::file-selector-button {
+	background: var(--foreground-2);
+	border: 0;
+	border-radius: .25rem;
+	color: #fff;
+	cursor: pointer;
+	font: inherit;
+	margin-right: .5rem;
+	padding: .45rem .7rem;
+}
+
+#import-status {
+	white-space: normal;
+}
+
+.import-dialog-actions {
+	display: flex;
+	gap: .5rem;
+	justify-content: flex-end;
+}
+
+.import-dialog-actions button {
+	background: var(--foreground-2);
+	border: 0;
+	border-radius: .3rem;
+	color: #fff;
+	cursor: pointer;
+	font: inherit;
+	padding: .55rem .9rem;
+}
+
+.import-dialog-actions button:hover {
+	background: var(--foreground-1);
+	color: var(--background-3);
+}
+
+.import-dialog-actions #cancel-import {
+	background: transparent;
+	border: 1px solid var(--foreground-1);
+	color: var(--foreground-1);
+}
+
+.import-dialog-actions #cancel-import:hover {
+	background: var(--foreground-1);
+	color: var(--background-3);
 }
 
 #track-selector-container {

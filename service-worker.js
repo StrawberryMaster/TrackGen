@@ -1,5 +1,5 @@
 const appPrefix = 'TrackGen';
-const appVersion = 'v1.1.0';
+const appVersion = 'v1.1.1';
 const cacheName = `${appPrefix}-${appVersion}`;
 
 // static list of files to cache

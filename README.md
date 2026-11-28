@@ -3,7 +3,7 @@
 The simplest tropical cyclone track map generator. This is an enhanced fork of [TrackGen](https://trackgen.codingcactus.codes/) by [CodingCactus](https://github.com/Coding-Cactus) — among the changes made here are:
 
 - Support for multiple Blue Marble maps
-- Ability to import and export your tracks for usage on other projects, in JSON and HURDAT format
+- Ability to import and export your tracks for usage on other projects, in Standard JSON, HURDAT, ATCF, IBTrACS, RSMC, and STORMS format
 - Support for raw URLs, such as those hosted on Github Gists and Pastebin
 - Faster and more optimized rendering of maps
 - Dark theme!
@@ -23,6 +23,11 @@ The simplest tropical cyclone track map generator. This is an enhanced fork of [
 | Longitude  | Longitude coordinate, choose either °E or °W instead of using negative numbers | 1°W | <ul><li> [x] Yes </li></ul> |
 | Wind Speed | Wind speed at that point, leave blank for unknown speeds | 25 kt | <ul><li> [ ] No </li></ul> |
 | Stage      | Stage of tropical cyclone (determines shape used for point) | Tropical Cyclone | <ul><li> [x] Yes </li></ul> |
+
+### Importing and exporting track data
+Use **Import Data** to paste track text or choose a file, then select its format. Standard JSON, HURDAT, ATCF, IBTrACS, RSMC, and STORMS data are supported. Imported points replace the current manual-input points. When a file contains multiple tracks, choose which one to import.
+
+The export menu offers downloads and clipboard actions for both Standard JSON and HURDAT. Clipboard access may require a secure browser context and permission.
 
 ### Importing tracks from images
 
