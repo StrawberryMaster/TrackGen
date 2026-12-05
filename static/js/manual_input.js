@@ -28,7 +28,7 @@ function speedToCat(speed) {
     
     while (left <= right) {
         const mid = Math.floor((left + right) / 2);
-        if (speed > thresholds[mid]) {
+        if (speed >= thresholds[mid]) {
             left = mid + 1;
         } else {
             right = mid - 1;

@@ -129,7 +129,7 @@ function getScaleCategoryForSpeed(scaleName, speed) {
 
     const thresholds = Array.from(SPEED_CATEGORY_MAP.keys());
     for (const threshold of thresholds) {
-        if (speed <= threshold) return getScaleCategory(scaleName, threshold);
+        if (speed < threshold) return getScaleCategory(scaleName, threshold);
     }
     return 5;
 }
