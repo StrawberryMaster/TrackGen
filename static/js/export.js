@@ -39,7 +39,10 @@ function exportData() {
                     lonSelect: point.querySelector("select.longitude"),
                     speedSelect: point.querySelector("select.speed"),
                     stageElement: point.querySelector(".stage"),
-                    nameElement: point.querySelector(".name")
+                    nameElement: point.querySelector(".name"),
+                    stormIdInput: point.querySelector("input.storm-id"),
+                    dateInput: point.querySelector("input.date"),
+                    timeInput: point.querySelector("input.time")
                 };
 
                 const speed = parseFloat(els.speedInput.value);
@@ -50,7 +53,10 @@ function exportData() {
                     latitude: els.latInput.value + getSelectedValue(els.latSelect),
                     longitude: els.lonInput.value + getSelectedValue(els.lonSelect),
                     speed: convertSpeed(speed, unit),
-                    stage: els.stageElement.value || els.stageElement.getAttribute("data-selected")
+                    stage: els.stageElement.value || els.stageElement.getAttribute("data-selected"),
+                    stormId: els.stormIdInput.value.trim().toUpperCase(),
+                    date: els.dateInput.value,
+                    time: els.timeInput.value
                 };
             });
 
@@ -104,7 +110,7 @@ async function downloadTrackData(format = 'json') {
         }
     } catch (error) {
         console.error('Zamn! Error downloading data:', error);
-        alert('Failed to download data. Please try again.');
+        alert(error instanceof Error ? error.message : 'Failed to download data. Please try again.');
     }
 }
 
@@ -139,7 +145,7 @@ async function copyTrackData(format = 'json') {
         alert('Track data copied to clipboard.');
     } catch (error) {
         console.error('Zamn! Error copying data:', error);
-        alert('Failed to copy data. Please check clipboard permissions and try again.');
+        alert(error instanceof Error ? error.message : 'Failed to copy data. Please check clipboard permissions and try again.');
     }
 }
 
@@ -185,6 +191,36 @@ function normalizeImportStage(stage) {
     return 'Tropical cyclone';
 }
 
+function normalizeImportDate(value) {
+    const raw = String(value || '').trim();
+    if (!raw) return '';
+
+    const date = /^\d{8}$/.test(raw)
+        ? `${raw.slice(0, 4)}-${raw.slice(4, 6)}-${raw.slice(6, 8)}`
+        : raw;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+        throw new Error(`Invalid observation date: ${value}`);
+    }
+
+    const parsedDate = new Date(`${date}T00:00:00Z`);
+    if (Number.isNaN(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== date) {
+        throw new Error(`Invalid observation date: ${value}`);
+    }
+    return date;
+}
+
+function normalizeImportTime(value) {
+    const raw = String(value || '').trim();
+    if (!raw) return '';
+
+    const time = /^\d{4}$/.test(raw) ? `${raw.slice(0, 2)}:${raw.slice(2, 4)}` : raw;
+    const match = time.match(/^(\d{2}):(\d{2})$/);
+    if (!match || Number(match[1]) > 23 || Number(match[2]) > 59) {
+        throw new Error(`Invalid observation time: ${value}`);
+    }
+    return time;
+}
+
 function normalizeTrackForImport(track) {
     if (!Array.isArray(track) || !track.length) {
         throw new Error('Invalid data: expected a non-empty track');
@@ -201,6 +237,9 @@ function normalizeTrackForImport(track) {
 
         return {
             name: String(point.stormName || point.name || ''),
+            stormId: String(point.stormId || '').trim().toUpperCase(),
+            date: normalizeImportDate(point.date),
+            time: normalizeImportTime(point.time),
             latitude: normalizeImportCoordinate(point.latitude, 90, 'N', 'S'),
             longitude: normalizeImportCoordinate(point.longitude, 180, 'E', 'W'),
             speed: speed === -999 ? 0 : Math.max(0, speed),
@@ -235,8 +274,9 @@ function parseImportText(text, format) {
     const tracksByName = new Map();
     parsedPoints.forEach(point => {
         const name = point.stormName || point.name || 'Imported track';
-        if (!tracksByName.has(name)) tracksByName.set(name, []);
-        tracksByName.get(name).push({ ...point, name });
+        const key = point.stormId ? `${point.stormId}:${name}` : name;
+        if (!tracksByName.has(key)) tracksByName.set(key, []);
+        tracksByName.get(key).push({ ...point, name });
     });
     return Array.from(tracksByName.values(), normalizeTrackForImport);
 }
@@ -334,7 +374,8 @@ function showTrackSelector(tracks) {
         // track info
         const trackInfo = document.createElement('div');
         const trackName = track[0]?.name || `Track ${index + 1}`;
-        trackInfo.textContent = `${trackName} (${track.length} points)`;
+        const stormId = track[0]?.stormId;
+        trackInfo.textContent = `${stormId ? `${stormId} — ` : ''}${trackName} (${track.length} points)`;
         trackOption.appendChild(trackInfo);
 
         // import button
@@ -403,6 +444,9 @@ async function importPoints(data) {
         const stageSelect = pointElement.querySelector(".stage");
         stageSelect.value = pointData.stage;
         stageSelect.setAttribute("data-selected", pointData.stage);
+        pointElement.querySelector("input.storm-id").value = pointData.stormId || "";
+        pointElement.querySelector("input.date").value = pointData.date || "";
+        pointElement.querySelector("input.time").value = pointData.time || "";
     }
 
     const fragment = document.createDocumentFragment();

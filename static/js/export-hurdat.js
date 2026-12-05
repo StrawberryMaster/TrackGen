@@ -27,6 +27,34 @@ function formatCoordinate(coord) {
     return value.toFixed(1) + direction;
 }
 
+function formatHurdatDate(value, pointIndex) {
+    const raw = String(value || '').trim();
+    const date = /^\d{8}$/.test(raw)
+        ? raw
+        : raw.replace(/-/g, '');
+    if (!/^\d{8}$/.test(date)) {
+        throw new Error(`Enter a valid observation date for point ${pointIndex}.`);
+    }
+
+    const isoDate = `${date.slice(0, 4)}-${date.slice(4, 6)}-${date.slice(6, 8)}`;
+    const parsedDate = new Date(`${isoDate}T00:00:00Z`);
+    if (Number.isNaN(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== isoDate) {
+        throw new Error(`Enter a valid observation date for point ${pointIndex}.`);
+    }
+    return date;
+}
+
+function formatHurdatTime(value, pointIndex) {
+    const raw = String(value || '').trim();
+    const time = /^\d{4}$/.test(raw) ? raw : raw.replace(':', '');
+    if (!/^\d{4}$/.test(time) ||
+        Number(time.slice(0, 2)) > 23 ||
+        Number(time.slice(2, 4)) > 59) {
+        throw new Error(`Enter a valid observation time for point ${pointIndex}.`);
+    }
+    return time;
+}
+
 // for pressure calcs
 const PRESSURE_TABLE = [
     { mph: 25, base: 1012, delta: 4 },
@@ -116,18 +144,30 @@ function interpolateEntries(targetMph, { lower, upper }) {
 function generateHURDATString(data) {
     if (!data || !data.length) return '';
 
-    const stormId = 'AL012024'; // sample storm ID
-    const stormName = (data[0]?.name || 'UNNAMED').toUpperCase().padEnd(10);
+    const stormIds = new Set(data.map(point => String(point.stormId || '').trim().toUpperCase()));
+    if (stormIds.size > 1) {
+        throw new Error('All points in a HURDAT export must have the same storm ID.');
+    }
+    const stormId = Array.from(stormIds)[0] || '';
+    if (!/^[A-Z]{2}\d{6}$/.test(stormId)) {
+        throw new Error('Enter a valid 8-character HURDAT storm ID (for example, AL012024).');
+    }
+
+    const names = new Set(data.map(point => String(point.name || '').trim().toUpperCase()).filter(Boolean));
+    if (names.size > 1) {
+        throw new Error('HURDAT export supports one storm name at a time.');
+    }
+    const stormName = (Array.from(names)[0] || 'UNNAMED').padEnd(10);
 
     let output = [];
 
     // header line
-    output.push(`${stormId}, ${stormName}, 1,`);
+    output.push(`${stormId}, ${stormName}, ${data.length},`);
 
     // entries
     data.forEach((point, index) => {
-        const date = '20240131'; // sample date
-        const time = ((index % 4) * 600).toString().padStart(4, '0');
+        const date = formatHurdatDate(point.date, index + 1);
+        const time = formatHurdatTime(point.time, index + 1);
 
         const windKnots = point.speed;
         const status = getStatusCode(point.stage, windKnots);
@@ -143,7 +183,7 @@ function generateHURDATString(data) {
     });
 
     // footer line
-    output.push(`${stormId}, ${stormName}, 1,`);
+    output.push(`${stormId}, ${stormName}, ${data.length},`);
     return output.join('\n');
 }
 

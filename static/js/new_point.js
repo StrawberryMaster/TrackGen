@@ -57,6 +57,9 @@ function createNewPoint() {
 		if (input.classList.contains('latitude') || input.classList.contains('longitude')) return;
 		input.value = '';
 	});
+	clone.querySelectorAll('input.date, input.time').forEach(input => {
+		input.value = '';
+	});
 	return clone;
 }
 
@@ -76,6 +79,9 @@ function populatePoint(data, element) {
 
 	element.querySelector('input.speed').value = data.speed;
 	element.querySelector('.stage').value = data.stage;
+	element.querySelector('input.storm-id').value = data.stormId || '';
+	element.querySelector('input.date').value = data.date || '';
+	element.querySelector('input.time').value = data.time || '';
 }
 
 document.querySelector('#new-point').addEventListener('click', () => {
@@ -146,13 +152,17 @@ function collectInputData() {
 			longitudeDir: point.querySelector("select.longitude").value,
 			speed: point.querySelector("input.speed").value,
 			speedUnit: point.querySelector("select.speed").value,
-			stage: point.querySelector(".stage").value
+			stage: point.querySelector(".stage").value,
+			stormId: point.querySelector("input.storm-id").value,
+			date: point.querySelector("input.date").value,
+			time: point.querySelector("input.time").value
 		});
 	});
 	const btTextarea = document.querySelector("#paste-upload textarea");
 	const fileFormat = document.querySelector("#file-format");
 	return {
 		points,
+		stormId: points[0]?.stormId || "",
 		options: {
 			accessible: document.getElementById("accessible")?.checked || false,
 			computeAce: document.getElementById("compute-ace")?.checked || false,
@@ -168,6 +178,7 @@ function collectInputData() {
 
 // restore manual input points, options, and BT file input
 function restoreInputData(data) {
+	const savedStormId = data?.stormId || data?.points?.[0]?.stormId || "";
 	if (data?.points && Array.isArray(data.points)) {
 		const container = document.getElementById("inputs");
 		container.innerHTML = "";
@@ -181,6 +192,9 @@ function restoreInputData(data) {
 			clone.querySelector("input.speed").value = pt.speed || "";
 			clone.querySelector("select.speed").value = pt.speedUnit || "kph";
 			clone.querySelector(".stage").value = pt.stage || "Tropical cyclone";
+			clone.querySelector("input.storm-id").value = pt.stormId || savedStormId;
+			clone.querySelector("input.date").value = pt.date || "";
+			clone.querySelector("input.time").value = pt.time || "";
 			container.appendChild(clone);
 		});
 	}
@@ -223,6 +237,18 @@ function setupAutosaveListeners() {
 	const fileFormat = document.querySelector("#file-format");
 	if (btTextarea) btTextarea.addEventListener("input", saveIfEnabled);
 	if (fileFormat) fileFormat.addEventListener("change", saveIfEnabled);
+}
+
+function setupStormIdSync() {
+	const inputs = document.getElementById("inputs");
+	const syncStormId = (event) => {
+		if (!event.target.matches(".storm-id")) return;
+		inputs.querySelectorAll(".storm-id").forEach(input => {
+			if (input !== event.target) input.value = event.target.value;
+		});
+	};
+	inputs.addEventListener("input", syncStormId);
+	inputs.addEventListener("change", syncStormId);
 }
 
 // on page load, restore autosave if enabled
@@ -330,6 +356,7 @@ function init() {
 	document.querySelectorAll('select').forEach(s =>
 		s.setAttribute('data-selected', s.value)
 	);
+	setupStormIdSync();
 	tryRestoreAutosaveOnLoad();
 	setupClearButtons();
 	setupFocusTracking(); // { Add: initialize focus tracking }

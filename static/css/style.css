@@ -135,6 +135,45 @@ main {
 	height: max-content;
 }
 
+#inputs .point .point-details {
+	grid-column: 1 / -1;
+	width: 100%;
+	white-space: normal;
+}
+
+#inputs .point-details summary {
+	cursor: pointer;
+	padding: .2rem 0;
+}
+
+#inputs .point-details-fields {
+	display: flex;
+	flex-wrap: wrap;
+	gap: .5rem 1rem;
+	align-items: center;
+}
+
+#inputs .point-details-fields label {
+	display: flex;
+	align-items: center;
+	gap: .4rem;
+}
+
+#inputs .point-details-fields label span {
+	display: inline;
+}
+
+#inputs .point-details-fields input {
+	width: auto;
+	height: auto;
+	font-size: 1rem;
+	line-height: normal;
+}
+
+#inputs .point-details-fields input.storm-id {
+	width: 9rem;
+}
+
 
 #headers h3,
 #inputs div {
@@ -1406,6 +1445,19 @@ ion-icon+span {
 	#inputs .point .stage,
 	#inputs .point .name {
 		width: 79%;
+	}
+
+	#inputs .point-details-fields label {
+		display: flex;
+		width: 100%;
+	}
+
+	#inputs .point-details-fields label span {
+		width: 20%;
+	}
+
+	#inputs .point-details-fields input {
+		width: 55%;
 	}
 
 	#inputs .remove {

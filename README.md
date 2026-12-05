@@ -19,10 +19,12 @@ The simplest tropical cyclone track map generator. This is an enhanced fork of [
 | Field      | Description | Example | Required? |
 |:----------:|:------------|:-------:|:---------:|
 | Name       | Name of the cyclone, used to join points together | Iota | <ul><li> [ ] No </li></ul> |
+| Storm ID   | Shared across the track in each point | AL012024 | <ul><li> [ ] For HURDAT export </li></ul> |
 | Latitude   | Latitude coordinate, choose either °N or °S instead of using negative numbers | 52 °N | <ul><li> [x] Yes </li></ul> |
 | Longitude  | Longitude coordinate, choose either °E or °W instead of using negative numbers | 1°W | <ul><li> [x] Yes </li></ul> |
 | Wind Speed | Wind speed at that point, leave blank for unknown speeds | 25 kt | <ul><li> [ ] No </li></ul> |
 | Stage      | Stage of tropical cyclone (determines shape used for point) | Tropical Cyclone | <ul><li> [x] Yes </li></ul> |
+| Date/time  | Starting observation date and UTC time | 2024-01-31 06:00 | <ul><li> [ ] For HURDAT export </li></ul> |
 
 ### Importing and exporting track data
 Use **Import Data** to paste track text or choose a file, then select its format. Standard JSON, HURDAT, ATCF, IBTrACS, RSMC, and STORMS data are supported. Imported points replace the current manual-input points. When a file contains multiple tracks, choose which one to import.

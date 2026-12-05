@@ -199,6 +199,25 @@
 									aria-hidden="true"></ion-icon>
 								<span>Remove Point</span></button>
 						</div>
+
+						<details class="point-details">
+							<summary>Extra storm details</summary>
+							<div class="point-details-fields">
+								<label>
+									<span>Storm ID (shared)</span>
+									<input type="text" class="storm-id" maxlength="8" placeholder="AL012024"
+										aria-label="HURDAT storm ID, shared by all points" autocomplete="off">
+								</label>
+								<label>
+									<span>Date</span>
+									<input type="date" class="date" aria-label="Observation date">
+								</label>
+								<label>
+									<span>Time (UTC)</span>
+									<input type="time" step="60" class="time" aria-label="Observation time in UTC">
+								</label>
+							</div>
+						</details>
 					</div>
 				</div>
 

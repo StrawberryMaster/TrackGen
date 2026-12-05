@@ -34,6 +34,9 @@ function parseHurdat(data) {
                 {
                     name: uniqueId,
                     stormName,
+                    stormId: uniqueId,
+                    date: cols[0],
+                    time: cols[1],
                     shape: getHurdatShape(cols[3]),
                     category: speedToCat(Number(cols[6])),
                     speed: Number(cols[6]),
