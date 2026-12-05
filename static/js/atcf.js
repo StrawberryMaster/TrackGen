@@ -31,10 +31,15 @@ function parseAtcf(data) {
             if (!match) throw new Error(`Invalid ATCF coordinate: ${value}`);
             return `${(Number(match[1]) / 10).toFixed(1)}${match[2].toUpperCase()}`;
         };
+        const validTime = cols[2].match(/^(\d{4})(\d{2})(\d{2})(\d{2})$/);
 
         parsed.push(
             {
                 name: cols[1],
+                ...(validTime && {
+                    date: `${validTime[1]}-${validTime[2]}-${validTime[3]}`,
+                    time: `${validTime[4]}00`
+                }),
                 shape: getAtcfShape(cols[10]),
                 category: speedToCat(Number(cols[8])),
                 speed: Number(cols[8]),

@@ -167,6 +167,7 @@ function collectInputData() {
 			accessible: document.getElementById("accessible")?.checked || false,
 			computeAce: document.getElementById("compute-ace")?.checked || false,
 			smallerDots: document.getElementById("smaller-dots")?.checked || false,
+			ignoreOffSynoptic: document.getElementById("ignore-off-synoptic")?.checked || false,
 			autosave: document.getElementById("autosave")?.checked || false
 		},
 		bt: {
@@ -203,6 +204,7 @@ function restoreInputData(data) {
 		document.getElementById("accessible").checked = !!data.options.accessible;
 		document.getElementById("compute-ace").checked = !!data.options.computeAce;
 		document.getElementById("smaller-dots").checked = !!data.options.smallerDots;
+		document.getElementById("ignore-off-synoptic").checked = !!data.options.ignoreOffSynoptic;
 		document.getElementById("autosave").checked = !!data.options.autosave;
 	}
 	// restore BT file input
@@ -225,6 +227,7 @@ function setupAutosaveListeners() {
 	document.getElementById("accessible").addEventListener("change", saveIfEnabled);
 	document.getElementById("compute-ace").addEventListener("change", saveIfEnabled);
 	document.getElementById("smaller-dots").addEventListener("change", saveIfEnabled);
+	document.getElementById("ignore-off-synoptic").addEventListener("change", saveIfEnabled);
 	autosaveCheckbox.addEventListener("change", async () => {
 		if (autosaveCheckbox.checked) {
 			saveAutosaveData(collectInputData());
@@ -281,6 +284,7 @@ function clearAllData() {
 	document.getElementById("accessible").checked = false;
 	document.getElementById("compute-ace").checked = false;
 	document.getElementById("smaller-dots").checked = false;
+	document.getElementById("ignore-off-synoptic").checked = false;
 
 	// clear autosave cache
 	clearAutosaveData();

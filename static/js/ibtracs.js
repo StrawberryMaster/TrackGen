@@ -48,10 +48,17 @@ function parseIbtracs(data) {
             const usa_wind = cols[21] ? Number(cols[21]) : NaN;
 
             const max_wind = isNaN(usa_wind) ? wmo_wind : Math.max(wmo_wind, usa_wind);
+            const observationTime = cols[2].trim().match(
+                /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?$/
+            );
 
             parsed.push(
                 {
                     name: cols[0],
+                    ...(observationTime && {
+                        date: observationTime[1],
+                        time: observationTime[2]
+                    }),
                     shape: getIbtracsShape(cols[10]),
                     category: speedToCat(max_wind),
                     speed: max_wind,

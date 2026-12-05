@@ -826,7 +826,25 @@ function getPointType(point) {
     return "tropical";
 }
 
+function isOffSynopticObservationTime(point) {
+    const time = String(point.time || "").trim();
+    const match = time.match(/^(\d{2}):?(\d{2})(?::\d{2})?$/);
+    if (!match) return false;
+    const hour = Number(match[1]);
+    const minute = Number(match[2]);
+    if (hour > 23 || minute > 59) return false;
+
+    return ![0, 6, 12, 18].includes(hour) || minute !== 0;
+}
+
 function createMap(data, accessible) {
+    const ignoreOffSynoptic = document.getElementById("ignore-off-synoptic")?.checked;
+    const mapData = ignoreOffSynoptic ? data.filter(point => !isOffSynopticObservationTime(point)) : data;
+    if (!mapData.length) {
+        alert("No points remain after filtering out off-synoptic observation times.");
+        return;
+    }
+
     const elements = mapManager.state.domElements;
     const output = elements.output;
     const loader = elements.mainLoader;
@@ -906,7 +924,7 @@ function createMap(data, accessible) {
             let minRawLng = Infinity, maxRawLng = -Infinity;
             let easternmostLng = -Infinity, westernmostLng = Infinity;
 
-            const processedData = data.map((point) => {
+            const processedData = mapData.map((point) => {
                 const tmpLat = Number(point.latitude.slice(0, -1));
                 const tmpLong = Number(point.longitude.slice(0, -1));
                 const normLong = normalizeLongitude(tmpLong * (point.longitude.endsWith("E") ? 1 : -1));
@@ -1186,7 +1204,7 @@ function createMap(data, accessible) {
             try {
                 // only compute and render ACE + length if user requested it
                 if (shouldComputeAce) {
-                    const ace = computeACEByStorm(data);
+                    const ace = computeACEByStorm(mapData);
                     renderACEResults(ace);
                 } else {
                     if (acePanel) acePanel.classList.add("hidden-2");

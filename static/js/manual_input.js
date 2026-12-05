@@ -85,7 +85,9 @@ document.querySelector("form").addEventListener("submit", (e) => {
             category: speedToCat(speedInKnots),
             latitude: latInput + latDir,
             longitude: longInput + longDir,
-            speed: speedInKnots
+            speed: speedInKnots,
+            date: point.querySelector("input.date").value,
+            time: point.querySelector("input.time").value
         });
     });
 
