@@ -122,12 +122,16 @@
 
 	<main>
 		<h1>TrackGen</h1>
-		<div id="input-type">
-			<button type="submit" class="selected">Manual Input</button>
-			<button type="submit">BT File</button>
+		<div id="input-type" role="tablist" aria-label="Input method">
+			<button type="button" class="selected" role="tab" id="manual-tab" aria-selected="true"
+				aria-controls="manual-page">Manual Input</button>
+			<button type="button" role="tab" id="bt-file-tab" aria-selected="false"
+				aria-controls="bt-file-page" tabindex="-1">BT File</button>
 		</div>
 
-		<div class="page">
+		<div id="page-viewport">
+			<div id="page-track">
+		<div class="page" id="manual-page" role="tabpanel" aria-labelledby="manual-tab" tabindex="0">
 			<div id="headers">
 				<h3>Name</h3>
 				<h3>Latitude</h3>
@@ -229,6 +233,7 @@
 					<button class="generate" type="submit">
 						<ion-icon name="analytics-outline" aria-hidden="true"></ion-icon>
 						<span>Generate Map</span>
+					</button>
 				</div>
 				<div id="gens-ie">
 					<div class="export-column">
@@ -426,7 +431,8 @@
             </div>
         </div>
 
-		<div class="page">
+		<div class="page" id="bt-file-page" role="tabpanel" aria-labelledby="bt-file-tab" aria-hidden="true"
+			tabindex="0">
 			<div id="file-format-wrapper">
 				<label for="file-format">File format: </label>
 				<select id="file-format">
@@ -452,6 +458,8 @@
 							File</span></label>
 					<input type="file" id="file-input" multiple>
 				</form>
+			</div>
+		</div>
 			</div>
 		</div>
 

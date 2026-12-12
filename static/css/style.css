@@ -29,6 +29,10 @@ html {
 	background-repeat: no-repeat;
 }
 
+body {
+	scrollbar-gutter: stable;
+}
+
 ion-icon {
 	transform: scale(1.25) translateY(-1%);
 	vertical-align: text-bottom;
@@ -102,16 +106,22 @@ main {
 	background-color: var(--foreground-2);
 }
 
-.page {
-	height: 77vh;
+#page-viewport {
 	width: 90vw;
-	display: inline-block;
-	vertical-align: top;
-	transition: .5s margin-left;
+	overflow: hidden;
+	transition: height .25s ease;
 }
 
-.page~.page {
-	margin-left: 5vw;
+#page-track {
+	display: flex;
+	align-items: flex-start;
+	gap: 5vw;
+	transition: transform .5s ease;
+}
+
+.page {
+	flex: 0 0 90vw;
+	width: 90vw;
 }
 
 #inputs {
@@ -325,17 +335,16 @@ ion-icon+span {
 
 
 #page2-content {
-	height: 90%;
 	width: 100%;
 	display: grid;
-	grid-template-rows: 4fr 1fr;
-	gap: 2vh;
+	grid-template-rows: auto auto;
+	gap: 1rem;
 }
 
 #file-format-wrapper {
 	width: max-content;
-	margin: 0 auto 1vh auto;
-	font-size: 2.5vh;
+	margin: 0 auto .75rem;
+	font-size: clamp(1rem, 2.5vh, 1.35rem);
 	color: var(--foreground-1);
 }
 
@@ -350,21 +359,19 @@ ion-icon+span {
 }
 
 #page2-content form {
-	height: 100%;
 	width: 100%;
 }
 
 
 #paste-upload {
 	display: grid;
-	grid-template-rows: 5fr 1fr;
-	gap: 1vh;
+	grid-template-rows: auto auto;
+	gap: .75rem;
 }
 
 #paste-upload textarea,
 #paste-upload button,
 #file-upload {
-	height: 100%;
 	width: 100%;
 	display: block;
 	margin: 0;
@@ -372,14 +379,31 @@ ion-icon+span {
 
 #paste-upload textarea {
 	border-radius: .5rem;
-	resize: none;
-	padding: 1.5vh;
+	resize: vertical;
+	height: min(45vh, 36rem);
+	min-height: 12rem;
+	padding: .75rem;
 	font-size: 16px;
 	border: none;
 }
 
-#file-upload label {
-	display: block;
+#paste-upload button.generate {
+	height: auto;
+	margin: 0;
+	padding: .65rem;
+	font-size: clamp(1.25rem, 3vh, 2rem);
+}
+
+#file-upload {
+	display: flex;
+	flex-direction: column;
+	gap: .5rem;
+}
+
+#file-upload label.generate {
+	margin: 0;
+	padding: .65rem;
+	font-size: 1.2rem;
 }
 
 #file-upload input {
@@ -1585,14 +1609,6 @@ ion-icon+span {
 		padding: 10px 0;
 		border-radius: .5rem;
 		margin-top: 10px;
-	}
-
-	#page2-content {
-		height: 96%;
-	}
-
-	#paste-upload {
-		grid-template-rows: 5fr 1fr;
 	}
 
 	#export-options .formats-container {
