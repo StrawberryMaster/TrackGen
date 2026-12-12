@@ -775,6 +775,39 @@ ion-icon+span {
 	font-family: 'Roboto Mono', monospace;
 }
 
+#size-controls {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: .5rem 1rem;
+	margin-top: .5rem;
+}
+
+#size-controls .size-control {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr) 6ch;
+	align-items: center;
+	gap: .4rem;
+	min-width: 0;
+}
+
+#options-container #size-controls label {
+	display: block;
+	margin: 0;
+	white-space: nowrap;
+}
+
+#options-container #size-controls input[type="range"] {
+	width: 100%;
+	min-width: 0;
+	margin: 0;
+}
+
+#options-container #size-controls input[type="number"] {
+	width: 6ch;
+	margin: 0;
+	padding: 3px 2px;
+}
+
 #options-container fieldset label {
 	padding-left: 0;
 	padding-right: 0;
@@ -1703,6 +1736,10 @@ ion-icon+span {
 	}
 
 	.scale-editor-options {
+		grid-template-columns: 1fr;
+	}
+
+	#size-controls {
 		grid-template-columns: 1fr;
 	}
 }

@@ -334,13 +334,17 @@
                     </div>
 
                     <!-- size controls -->
-                    <div id="size-controls" style="margin-top:.5rem;">
-                        <label for="dot-size-mult" title="Multiplier applied to point (dot) sizes">Dot size:</label>
-                        <input id="dot-size-mult" type="range" min="0.5" max="3" step="0.05" value="1" />
-                        <input id="dot-size-mult-num" type="number" min="0.5" max="3" step="0.05" value="1" style="width:6ch; margin-left:.5rem; padding: 3px 2px;" />
-                        <label for="line-size-mult" style="margin-left:1rem;" title="Multiplier applied to track line widths">Line size:</label>
-                        <input id="line-size-mult" type="range" min="0.5" max="3" step="0.05" value="1" />
-                        <input id="line-size-mult-num" type="number" min="0.5" max="3" step="0.05" value="1" style="width:6ch; margin-left:.5rem; padding: 3px 2px;" />
+                    <div id="size-controls">
+                        <div class="size-control">
+                            <label for="dot-size-mult" title="Multiplier applied to point (dot) sizes">Dot size:</label>
+                            <input id="dot-size-mult" type="range" min="0.5" max="3" step="0.05" value="1" />
+                            <input id="dot-size-mult-num" type="number" min="0.5" max="3" step="0.05" value="1" />
+                        </div>
+                        <div class="size-control">
+                            <label for="line-size-mult" title="Multiplier applied to track line widths">Line size:</label>
+                            <input id="line-size-mult" type="range" min="0.5" max="3" step="0.05" value="1" />
+                            <input id="line-size-mult-num" type="number" min="0.5" max="3" step="0.05" value="1" />
+                        </div>
                     </div>
                 </fieldset>
                 <fieldset id="custom-scale-section">
