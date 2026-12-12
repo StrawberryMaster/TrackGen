@@ -340,35 +340,62 @@
                 </fieldset>
                 <fieldset id="custom-scale-section">
                     <legend>Scale settings</legend>
-                    <label for="scale-selector">Color scale:</label>
-                    <select id="scale-selector">
-                        <option value="default">Default</option>
-                        <option value="accessible">Accessible</option>
-                    </select>
-                    <button type="button" id="delete-scale" style="display:none;">Delete scale</button>
-                    <div id="scale-editor" style="margin-top:1em;">
-                        <h4>Create/edit custom scales</h4>
-                        <div id="scale-speed-unit-selector">
-                            <label for="scale-speed-unit">Speed unit:</label>
-                            <select id="scale-speed-unit">
-                                <option value="kt">kt</option>
-                                <option value="mph">mph</option>
-                                <option value="kph">kph</option>
-                            </select>
-                        </div>
-                        <div id="scale-base-selector">
-                            <label for="scale-base">Start from:</label>
-                            <select id="scale-base">
-                                <option value="default">Default scale</option>
-                                <option value="accessible">Accessible scale</option>
-                            </select>
-                            <p class="scale-help">Add only the speeds where a new color should begin. All other categories keep the selected scale's colors.</p>
-                        </div>
-                        <div id="scale-entries"></div>
-                        <button type="button" id="add-scale-entry">Add entry</button>
-                        <button type="button" id="save-scale">Save scale</button>
-                        <input type="text" id="scale-name" placeholder="Scale name" />
+                    <div class="scale-library">
+                        <label for="scale-selector">Selected scale</label>
+                        <select id="scale-selector">
+                            <option value="default">Default</option>
+                            <option value="accessible">Accessible</option>
+                        </select>
+                        <button type="button" id="delete-scale" style="display:none;">Delete scale</button>
                     </div>
+                    <div id="scale-editor">
+                        <p class="scale-help">Add each speed threshold where the scale changes color. Values are stored in knots; category labels and ranges are optional.</p>
+                        <div class="scale-editor-options">
+                            <div class="scale-editor-field">
+                                <label for="scale-name">Scale name</label>
+                                <input type="text" id="scale-name" placeholder="Name this scale" />
+                            </div>
+                            <div class="scale-editor-field">
+                                <label for="scale-base">Base colors</label>
+                                <select id="scale-base">
+                                    <option value="default">Default</option>
+                                    <option value="accessible">Accessible</option>
+                                </select>
+                            </div>
+                            <div class="scale-editor-field">
+                                <label for="scale-speed-unit">Threshold units</label>
+                                <select id="scale-speed-unit">
+                                    <option value="kt">kt</option>
+                                    <option value="mph">mph</option>
+                                    <option value="kph">kph</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div class="scale-entry-scroll">
+                            <div class="scale-entry-grid scale-entry-heading" aria-hidden="true">
+                                <span>Threshold</span><span>Category</span><span>Wind range</span><span>Color</span><span>Storm type</span><span></span>
+                            </div>
+                            <div id="scale-entries"></div>
+                        </div>
+                        <div class="scale-editor-actions">
+                            <button type="button" id="add-scale-entry">Add threshold</button>
+                            <button type="button" id="save-scale">Save scale</button>
+                        </div>
+                    </div>
+                    <details id="raw-scale-tools">
+                        <summary>RAW import/export &amp; preview</summary>
+                        <p class="scale-help">Use one line per color, like this: <code>HEX = category (wind range)</code>. Supported ranges are “below 35kts”, “35-45kts”, and “over 260kts”. You should also be able to import/export your scale(s).</p>
+                        <label for="raw-scale-name">Name for imported scale</label>
+                        <input type="text" id="raw-scale-name" placeholder="Name this scale" />
+                        <label for="raw-scale-text">RAW definition</label>
+                        <textarea id="raw-scale-text" spellcheck="false" aria-describedby="raw-scale-status"></textarea>
+                        <div class="raw-scale-actions">
+                            <button type="button" id="import-raw-scale">Import RAW</button>
+                            <button type="button" id="export-raw-scale">Export selected scale</button>
+                        </div>
+                        <div id="scale-preview" role="list" aria-label="RAW color band preview" aria-live="polite"></div>
+                        <p id="raw-scale-status" role="status"></p>
+                    </details>
                 </fieldset>
                 <fieldset id="image-import-section">
                     <legend>Import track from image</legend>

@@ -13,8 +13,81 @@ function catToColour(cat = -999, accessible = true, type = "tropical") {
 }
 
 const SCALE_STORAGE_KEY = "trackgen_custom_scales";
-let customScales = JSON.parse(localStorage.getItem(SCALE_STORAGE_KEY) || "{}");
+let customScales = Object.assign(
+    Object.create(null),
+    JSON.parse(localStorage.getItem(SCALE_STORAGE_KEY) || "{}")
+);
 let currentScale = "default";
+
+function parseRawScale(rawText) {
+    const entries = [];
+    const lines = rawText.split(/\r?\n/);
+    lines.forEach((line, index) => {
+        const text = line.trim();
+        if (!text || text.startsWith("//")) return;
+
+        const match = text.match(/^#?([0-9a-f]{6})\s*=\s*(.+?)\s*\(([^()]*)\)\s*$/i);
+        if (!match) {
+            throw new Error(`Line ${index + 1}: expected HEX = category (wind range).`);
+        }
+
+        const range = match[3].trim();
+        let threshold;
+        let rangeMatch = range.match(/^below\s+(\d+(?:\.\d+)?)\s*kts?$/i);
+        if (rangeMatch) {
+            threshold = 0;
+        } else {
+            rangeMatch = range.match(/^(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)\s*kts?$/i);
+            if (rangeMatch) {
+                threshold = Number(rangeMatch[1]);
+                if (Number(rangeMatch[2]) < threshold) {
+                    throw new Error(`Line ${index + 1}: range end must not be below its start.`);
+                }
+            } else {
+                rangeMatch = range.match(/^over\s+(\d+(?:\.\d+)?)\s*kts?$/i);
+                if (rangeMatch) threshold = Number(rangeMatch[1]);
+            }
+        }
+
+        if (!Number.isFinite(threshold)) {
+            throw new Error(`Line ${index + 1}: unsupported wind range "${range}".`);
+        }
+        if (entries.length && threshold <= entries[entries.length - 1].cat) {
+            throw new Error(`Line ${index + 1}: wind ranges must be in ascending order.`);
+        }
+
+        entries.push({
+            cat: threshold,
+            color: `#${match[1].toUpperCase()}`,
+            type: "all",
+            label: match[2].trim(),
+            range
+        });
+    });
+
+    if (!entries.length) throw new Error("Add at least one RAW scale entry.");
+    return entries;
+}
+
+function formatRawScale(entries) {
+    const sorted = entries.slice().sort((a, b) => Number(a.cat) - Number(b.cat));
+    return sorted.map((entry, index) => {
+        const threshold = Number(entry.cat);
+        let range = entry.range;
+        if (!range) {
+            const nextThreshold = sorted[index + 1] ? Number(sorted[index + 1].cat) : null;
+            if (index === 0 && threshold <= 0 && nextThreshold !== null) {
+                range = `below ${Math.ceil(nextThreshold)}kts`;
+            } else if (nextThreshold !== null) {
+                range = `${threshold}-${Math.ceil(nextThreshold) - 1}kts`;
+            } else {
+                range = `over ${threshold}kts`;
+            }
+        }
+        const label = entry.label || `Category ${threshold}`;
+        return `${entry.color.replace(/^#/, "").toUpperCase()} = ${label} (${range})`;
+    }).join("\n");
+}
 
 function getScaleList() {
     return ["default", "accessible", ...Object.keys(customScales)];
@@ -75,6 +148,10 @@ function getScaleMaps(scaleName) {
     const definition = getScaleDefinition(scaleName);
     const maps = getScaleMaps(definition.base === "accessible" ? "accessible" : "default");
     definition.entries.forEach(entry => {
+        if (entry.type === "all") {
+            Object.values(maps).forEach(map => map.set(Number(entry.cat), entry.color));
+            return;
+        }
         const t = normalizeType(entry.type);
         maps[t].set(Number(entry.cat), entry.color);
     });
@@ -154,63 +231,137 @@ function updateScaleSelector() {
         selector.appendChild(opt);
     });
     selector.value = currentScale;
+    document.getElementById("export-raw-scale").disabled =
+        currentScale === "default" || currentScale === "accessible";
     document.getElementById("delete-scale").style.display =
         (currentScale !== "default" && currentScale !== "accessible") ? "" : "none";
 }
 
+function createScaleEntryRow(entry, unit) {
+    const row = document.createElement("div");
+    row.className = "scale-entry-grid scale-entry-row";
+
+    const threshold = document.createElement("input");
+    threshold.type = "number";
+    threshold.step = "any";
+    threshold.className = "scale-cat";
+    threshold.value = entry.cat === undefined ? "0" : entry.cat;
+    threshold.dataset.knots = entry.cat === undefined ? "0" : entry.cat;
+    if (unit === "mph") threshold.value = Math.round(Number(threshold.value) * 1.15078 * 100) / 100;
+    if (unit === "kph") threshold.value = Math.round(Number(threshold.value) * 1.852 * 100) / 100;
+
+    const label = document.createElement("input");
+    label.type = "text";
+    label.className = "scale-label";
+    label.placeholder = "e.g. C1";
+    label.value = entry.label || "";
+
+    const range = document.createElement("input");
+    range.type = "text";
+    range.className = "scale-range";
+    range.placeholder = "e.g. 65-80kts";
+    range.value = entry.range || "";
+
+    const color = document.createElement("input");
+    color.type = "color";
+    color.className = "scale-color";
+    color.value = /^#[0-9a-f]{6}$/i.test(entry.color || "") ? entry.color : "#000000";
+
+    const colorHex = document.createElement("input");
+    colorHex.type = "text";
+    colorHex.className = "scale-color-hex";
+    colorHex.maxLength = 7;
+    colorHex.value = color.value.toUpperCase();
+
+    const colorEditor = document.createElement("div");
+    colorEditor.className = "scale-color-editor";
+    colorEditor.append(color, colorHex);
+
+    const type = document.createElement("select");
+    type.className = "scale-type";
+    [
+        ["all", "All storm types"],
+        ["tropical", "Tropical"],
+        ["subtropical", "Subtropical"],
+        ["extratropical", "Extratropical"]
+    ].forEach(([value, text]) => {
+        const option = document.createElement("option");
+        option.value = value;
+        option.textContent = text;
+        type.appendChild(option);
+    });
+    type.value = entry.type || "tropical";
+
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "remove-scale-entry";
+    remove.textContent = "Remove";
+    remove.setAttribute("aria-label", "Remove scale entry");
+
+    row.append(threshold, label, range, colorEditor, type, remove);
+    return row;
+}
+
 function showScaleEditor(scaleName) {
-    const editor = document.getElementById("scale-editor");
     const entriesDiv = document.getElementById("scale-entries");
     const unit = document.getElementById("scale-speed-unit").value;
 
     const definition = getScaleDefinition(scaleName);
-    const scale = definition.entries;
-    document.getElementById("scale-base").value = definition.base;
-
-    const fragment = document.createDocumentFragment();
-
-    (scale || []).forEach((entry, idx) => {
-        let speed = entry.cat;
-        if (speed !== -999) { // don't convert the placeholder!
-            if (unit === "mph") speed *= 1.15078;
-            else if (unit === "kph") speed *= 1.852;
-        }
-
-        const type = entry.type || "tropical"; // default to tropical
-
-        const row = document.createElement("div");
-        row.innerHTML = `
-			<input type="number" value="${Math.round(speed * 100) / 100}" data-knots="${entry.cat}" class="scale-cat" style="width:60px;" />
-			<input type="color" value="${entry.color}" class="scale-color" />
-			<input type="text" value="${entry.color}" class="scale-color-hex" maxlength="7" />
-			<select class="scale-type">
-				<option value="tropical" ${type === 'tropical' ? 'selected' : ''}>Tropical</option>
-				<option value="subtropical" ${type === 'subtropical' ? 'selected' : ''}>Subtropical</option>
-				<option value="extratropical" ${type === 'extratropical' ? 'selected' : ''}>Extratropical</option>
-			</select>
-			<button type="button" class="remove-scale-entry" data-idx="${idx}">X</button>
-		`;
-        fragment.appendChild(row);
-    });
     entriesDiv.innerHTML = "";
-    entriesDiv.appendChild(fragment);
-    document.getElementById("scale-name").value = scaleName || "";
+    (definition.entries || []).forEach(entry => {
+        entriesDiv.appendChild(createScaleEntryRow(entry, unit));
+    });
+    document.getElementById("scale-base").value =
+        scaleName === "accessible" ? "accessible" : definition.base || "default";
+    document.getElementById("scale-name").value =
+        scaleName === "default" || scaleName === "accessible" ? "" : scaleName || "";
+}
+
+function renderRawScalePreview() {
+    const text = document.getElementById("raw-scale-text").value;
+    const body = document.getElementById("scale-preview");
+    const status = document.getElementById("raw-scale-status");
+    body.replaceChildren();
+
+    if (!text.trim()) {
+        status.textContent = "";
+        return null;
+    }
+
+    try {
+        const entries = parseRawScale(text);
+        entries.forEach(entry => {
+            const band = document.createElement("div");
+            band.className = "scale-preview-band";
+            band.setAttribute("role", "listitem");
+            band.title = `${entry.label}: ${entry.range} — ${entry.color}`;
+            const swatch = document.createElement("span");
+            swatch.className = "scale-preview-swatch";
+            swatch.style.backgroundColor = entry.color;
+            const label = document.createElement("strong");
+            label.textContent = entry.label;
+            const range = document.createElement("span");
+            range.textContent = entry.range;
+            band.append(swatch, label, range);
+            body.appendChild(band);
+        });
+        status.textContent = `${entries.length} color bands.`;
+        return entries;
+    } catch (error) {
+        status.textContent = error.message;
+        return null;
+    }
 }
 
 document.addEventListener("DOMContentLoaded", () => {
     updateScaleSelector();
     showScaleEditor("");
+    renderRawScalePreview();
 
     document.getElementById("scale-selector").addEventListener("change", e => {
         currentScale = e.target.value;
         updateScaleSelector();
-        showScaleEditor(currentScale !== "default" && currentScale !== "accessible" ? currentScale : "");
-    });
-
-    document.getElementById("scale-base").addEventListener("change", () => {
-        if (currentScale !== "default" && currentScale !== "accessible") {
-            showScaleEditor(currentScale);
-        }
+        showScaleEditor(currentScale);
     });
 
     document.getElementById("scale-speed-unit").addEventListener("change", () => {
@@ -238,19 +389,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     document.getElementById("add-scale-entry").addEventListener("click", () => {
         const entriesDiv = document.getElementById("scale-entries");
-        const row = document.createElement("div");
-        row.innerHTML = `
-			<input type="number" value="0" data-knots="0" class="scale-cat" style="width:60px;" />
-			<input type="color" value="#000000" class="scale-color" />
-			<input type="text" value="#000000" class="scale-color-hex" maxlength="7" />
-			<select class="scale-type">
-				<option value="tropical" selected>Tropical</option>
-				<option value="subtropical">Subtropical</option>
-				<option value="extratropical">Extratropical</option>
-			</select>
-			<button type="button" class="remove-scale-entry">X</button>
-		`;
-        entriesDiv.appendChild(row);
+        entriesDiv.appendChild(createScaleEntryRow({}, document.getElementById("scale-speed-unit").value));
     });
 
     document.getElementById("scale-entries").addEventListener("input", e => {
@@ -297,21 +436,73 @@ document.addEventListener("DOMContentLoaded", () => {
             return {
                 cat: speed,
                 color: div.querySelector(".scale-color").value,
-                type: div.querySelector(".scale-type").value
+                type: div.querySelector(".scale-type").value,
+                label: div.querySelector(".scale-label").value.trim(),
+                range: div.querySelector(".scale-range").value.trim()
             };
         });
 
-        if (entries.length === 0) {
-            alert("Add at least one entry.");
+        if (!entries.length || entries.some(entry => !Number.isFinite(entry.cat) || entry.cat < 0)) {
+            alert("Add at least one entry with a valid non-negative threshold.");
+            return;
+        }
+        if (new Set(entries.map(entry => entry.cat)).size !== entries.length) {
+            alert("Each threshold must be unique.");
             return;
         }
         saveCustomScale(name, {
-            base: document.getElementById("scale-base").value,
+            base: document.getElementById("scale-base").value === "accessible" ? "accessible" : "default",
             entries
         });
         currentScale = name;
         updateScaleSelector();
         showScaleEditor(name);
+    });
+
+    document.getElementById("raw-scale-text").addEventListener("input", renderRawScalePreview);
+
+    document.getElementById("import-raw-scale").addEventListener("click", () => {
+        const name = document.getElementById("raw-scale-name").value.trim();
+        if (!name || name === "default" || name === "accessible") {
+            document.getElementById("raw-scale-status").textContent = "Choose a name other than Default or Accessible.";
+            return;
+        }
+
+        const entries = renderRawScalePreview();
+        if (!entries) {
+            if (!document.getElementById("raw-scale-text").value.trim()) {
+                document.getElementById("raw-scale-status").textContent =
+                    "Enter a RAW definition before importing.";
+            }
+            return;
+        }
+        if (name in customScales && name !== currentScale &&
+            !confirm(`Replace the existing "${name}" scale?`)) return;
+
+        saveCustomScale(name, { base: "default", entries });
+        currentScale = name;
+        updateScaleSelector();
+        showScaleEditor(name);
+        document.getElementById("raw-scale-status").textContent =
+            `Imported ${entries.length} color bands as "${name}".`;
+    });
+
+    document.getElementById("export-raw-scale").addEventListener("click", () => {
+        if (currentScale === "default" || currentScale === "accessible") return;
+        const definition = getScaleDefinition(currentScale);
+        const rawText = formatRawScale(definition.entries);
+        document.getElementById("raw-scale-name").value = currentScale;
+        document.getElementById("raw-scale-text").value = rawText;
+        renderRawScalePreview();
+
+        const fileName = `${currentScale.replace(/[^a-z0-9-_]+/gi, "-")}.raw.txt`;
+        const url = URL.createObjectURL(new Blob([rawText], { type: "text/plain;charset=utf-8" }));
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = fileName;
+        link.click();
+        URL.revokeObjectURL(url);
+        document.getElementById("raw-scale-status").textContent = `Exported "${currentScale}" as ${fileName}.`;
     });
 
     const customBoundsCheckbox = document.getElementById("enable-custom-bounds");

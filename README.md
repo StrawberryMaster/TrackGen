@@ -45,4 +45,6 @@ The **Import track from image** section (at the bottom of the settings) accepts 
 
 ### Custom color scales
 
-Custom scales start from either the Default or Accessible scale. Add only the speed thresholds where a new color should begin; categories that are not overridden keep the base scale's colors. For example, adding entries at 190 kt and 215 kt creates three C5 ranges: the original C5 color below 190 kt, the first custom color from 190 kt, and the second custom color from 215 kt. The speed unit changes how values are displayed in the editor; its values are stored and applied in knots.
+Custom scales start from either the Default or Accessible scale. Add each speed threshold where the scale changes color; the editor also supports category and range labels. Threshold values are stored and applied in knots, though the editor can display them in mph or kph. For example, adding entries at 190 kt and 215 kt creates three C5 ranges: the original C5 color below 190 kt, the first custom color from 190 kt, and the second custom color from 215 kt.
+
+The collapsed **RAW import/export & preview** panel accepts one band per line in the form `HEX = category (wind range)`. Imported colors apply to tropical, subtropical, and extratropical points. Import creates a complete custom scale; export downloads the selected custom scale as a text file.
