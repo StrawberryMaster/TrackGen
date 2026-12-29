@@ -277,8 +277,9 @@
               }
             }
           }
-          // 1px dilation tolerates coarse grid step shifts when matching sparse island anchors
+          // 1px dilation tolerates slight step shifts when matching sparse island anchors
           const coarseLandDil = dilateBinary(coarseRaw, COARSE_W, COARSE_H, 1);
+          const fineLandDil = dilateBinary(fineLand, FINE_W, FINE_H, 1);
 
           const coarse = document.createElement("canvas");
           coarse.width = COARSE_W;
@@ -297,7 +298,8 @@
             w: FINE_W,
             h: FINE_H,
             gray: grayFromImageData(fineData, FINE_W, FINE_H),
-            land: fineLand
+            land: fineLand,
+            landDil: fineLandDil
           };
           blurGray(refFine.gray, FINE_W, FINE_H);
           resolve();
@@ -364,11 +366,13 @@
   }
 
   // fast max-pooled binary land-presence score: rewards hitting every tiny island
-  // anchor while penalizing false continents placed inside open ocean
-  function landScoreAt(landPx, landPy, oceanPx, oceanPy, refLand, rw, rh, ox, oy, wrapX) {
+  // anchor (optionally against a 1px-dilated land mask) while penalizing false land
+  // placed inside open ocean (against the strict undilated mask)
+  function landScoreAt(landPx, landPy, oceanPx, oceanPy, refLand, rw, rh, ox, oy, wrapX, refOceanLand) {
     const nLand = landPx.length;
     const nOcean = oceanPx.length;
     if (!nLand) return -2;
+    const oceanMask = refOceanLand || refLand;
 
     let hits = 0;
     for (let k = 0; k < nLand; k++) {
@@ -387,7 +391,7 @@
       let rx = ox + oceanPx[k];
       if (wrapX) rx = ((rx % rw) + rw) % rw;
       else if (rx < 0 || rx >= rw) continue;
-      if (refLand[ry * rw + rx]) falseLand++;
+      if (oceanMask[ry * rw + rx]) falseLand++;
     }
 
     const hitRate = hits / nLand;
@@ -402,10 +406,12 @@
     return g;
   }
 
-  // mask out vivid markers, alpha-blended downscaled white/grey connector lines,
-  // and dark downsampling ringing halos, while keeping thick snow/ice intact
+  // mask out vivid markers (including pale-yellow Cat 1 #ffffd9/#ffffcc), alpha-blended
+  // white/grey connector lines, and dark ringing halos, while preserving thick snow/ice
+  // and large warm desert landmasses (e.g. Sahara/Arabia/Somalia)
   function cleanAlignmentCanvas(workCanvas) {
     const w = workCanvas.width, h = workCanvas.height;
+    const n = w * h;
     const clean = document.createElement("canvas");
     clean.width = w;
     clean.height = h;
@@ -421,8 +427,11 @@
     const dgDen = Math.max(1, 255 - bgG);
     const dbDen = Math.max(1, 255 - bgB);
 
-    const n = w * h;
-    const isVivid = new Uint8Array(n);
+    const isCoolNeon = new Uint8Array(n);
+    const isWarmVivid = new Uint8Array(n);
+    const isPaleYellow = new Uint8Array(n);
+    const isDesertCand = new Uint8Array(n);
+    const isOcean = new Uint8Array(n);
     const candLine = new Uint8Array(n);
     const rawWhite = new Uint8Array(n);
 
@@ -431,11 +440,30 @@
       const mn = Math.min(r, g, b), mx = Math.max(r, g, b);
       const spread = mx - mn;
 
-      // catch vivid markers plus downscaled light-blue/cyan TD/TS/extratropical dots & triangles
-      if ((mx >= 150 && (spread >= 90 || (b > r + 35 && g > 130))) ||
-        (b >= 145 && g >= 115 && b > r + 25)) {
-        isVivid[i] = 1;
+      // cool/neon markers (cyan/blue/magenta/purple — never natural terrain)
+      const cool = (mx >= 150 && b > r + 35 && g > 130) ||
+        (b >= 145 && g >= 115 && b > r + 25) ||
+        (r >= 170 && b >= 150 && b > g + 35);
+      if (cool) isCoolNeon[i] = 1;
+
+      // bright saturated yellow/orange/red/pink markers
+      const warm = !cool && mx >= 150 && spread >= 90;
+      if (warm) isWarmVivid[i] = 1;
+
+      // legacy pale-yellow/cream Cat 1 markers (#ffffd9, #ffffcc, #ffffb2, ...)
+      const paleY = r >= 205 && g >= 205 && Math.abs(r - g) <= 28 &&
+        b >= 115 && (Math.min(r, g) - b) >= 12;
+      if (paleY) isPaleYellow[i] = 1;
+
+      // warm earthy desert tone (explicitly excludes pure-saturated markers like #ffe775/#ffd98c)
+      if ((warm || paleY) &&
+        r > g + 8 && g > b + 12 && g <= 245 && b >= 30 && b <= 215 &&
+        !(r >= 252 && spread >= 105)) {
+        isDesertCand[i] = 1;
       }
+
+      const bgDiff = Math.abs(r - bgR) + Math.abs(g - bgG) + Math.abs(b - bgB);
+      if (bgDiff <= 45) isOcean[i] = 1;
 
       // pure white line or alpha-blended white/grey connector line over ocean background
       const isPureW = (mn >= 195 && spread <= 35);
@@ -451,6 +479,92 @@
       if (isPureW || isBlendW) candLine[i] = 1;
     }
 
+    // helper: label 8-connected components and mark large desert blobs (>= maxMarkerBlobArea)
+    const maxMarkerBlobArea = Math.max(400, Math.floor(n * 0.0025));
+    const isDesert = new Uint8Array(n);
+    const visD = new Uint8Array(n);
+    const stack = new Int32Array(n);
+    const compBuf = new Int32Array(n);
+
+    for (let i = 0; i < n; i++) {
+      if (!isDesertCand[i] || visD[i]) continue;
+      let sp = 0, cp = 0;
+      visD[i] = 1;
+      stack[sp++] = i;
+      while (sp > 0) {
+        const idx = stack[--sp];
+        compBuf[cp++] = idx;
+        const y = (idx / w) | 0;
+        const x = idx - y * w;
+        for (let dy = -1; dy <= 1; dy++) {
+          const ny = y + dy;
+          if (ny < 0 || ny >= h) continue;
+          const row = ny * w;
+          for (let dx = -1; dx <= 1; dx++) {
+            const nx = x + dx;
+            if (nx < 0 || nx >= w) continue;
+            const ni = row + nx;
+            if (isDesertCand[ni] && !visD[ni]) {
+              visD[ni] = 1;
+              stack[sp++] = ni;
+            }
+          }
+        }
+      }
+      if (cp >= maxMarkerBlobArea) {
+        for (let k = 0; k < cp; k++) isDesert[compBuf[k]] = 1;
+      }
+    }
+
+    // keep pale-yellow blobs only when small AND touching ocean or cool/white track pixels
+    // (masks Dolphin's #ffffd9 dots without masking bright sand in the Arabian Desert)
+    const nearOcean = dilateBinary(isOcean, w, h, 2);
+    const seedTrackRaw = new Uint8Array(n);
+    for (let i = 0; i < n; i++) {
+      if (isCoolNeon[i] || rawWhite[i]) seedTrackRaw[i] = 1;
+    }
+    const seedTrack = dilateBinary(seedTrackRaw, w, h, 2);
+
+    const pyOk = new Uint8Array(n);
+    const visP = new Uint8Array(n);
+    for (let i = 0; i < n; i++) {
+      if (!isPaleYellow[i] || isDesert[i] || visP[i]) continue;
+      let sp = 0, cp = 0, touches = false;
+      visP[i] = 1;
+      stack[sp++] = i;
+      while (sp > 0) {
+        const idx = stack[--sp];
+        compBuf[cp++] = idx;
+        if (nearOcean[idx] || seedTrack[idx]) touches = true;
+        const y = (idx / w) | 0;
+        const x = idx - y * w;
+        for (let dy = -1; dy <= 1; dy++) {
+          const ny = y + dy;
+          if (ny < 0 || ny >= h) continue;
+          const row = ny * w;
+          for (let dx = -1; dx <= 1; dx++) {
+            const nx = x + dx;
+            if (nx < 0 || nx >= w) continue;
+            const ni = row + nx;
+            if (isPaleYellow[ni] && !isDesert[ni] && !visP[ni]) {
+              visP[ni] = 1;
+              stack[sp++] = ni;
+            }
+          }
+        }
+      }
+      if (cp < maxMarkerBlobArea && touches) {
+        for (let k = 0; k < cp; k++) pyOk[compBuf[k]] = 1;
+      }
+    }
+
+    const isVivid = new Uint8Array(n);
+    for (let i = 0; i < n; i++) {
+      if (isCoolNeon[i] || (isWarmVivid[i] && !isDesert[i]) || pyOk[i]) {
+        isVivid[i] = 1;
+      }
+    }
+
     // separate thick snow/ice caps (e.g. Greenland) from thin track/grid lines
     const thickWhite = dilateBinary(erodeBinary(candLine, w, h, 2), w, h, 2);
     const nearThick = dilateBinary(thickWhite, w, h, 3);
@@ -462,7 +576,6 @@
     // geodesically follow thin white/grey line components connected to vivid markers
     const seedDil = dilateBinary(isVivid, w, h, 1);
     const visited = new Uint8Array(n);
-    const stack = new Int32Array(n);
     let sp = 0;
     for (let i = 0; i < n; i++) {
       if (thinCand[i] && seedDil[i]) {
@@ -499,7 +612,7 @@
 
     // dilate slightly more on low-res thumbnails to cover anti-aliased rims
     const dilR = Math.min(w, h) < 420 ? 3 : 2;
-    let mask = dilateBinary(rawMask, w, h, dilR);
+    const mask = dilateBinary(rawMask, w, h, dilR);
 
     // remove dark downsampling ringing halos adjacent to masked tracks
     const nearMask = dilateBinary(mask, w, h, 2);
@@ -510,14 +623,14 @@
       }
     }
 
-    // inpaint masked pixels from nearest unmasked neighbors (fallback to ocean median)
+    // inpaint masked pixels from nearest unmasked neighbors (step 1 close in, 2 farther)
     const out = new Uint8ClampedArray(d);
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
         const i = y * w + x;
         if (!mask[i]) continue;
         let sr = 0, sg = 0, sb = 0, cnt = 0;
-        for (let dist = 1; dist <= 25 && !cnt; dist += 2) {
+        for (let dist = 1; dist <= 25 && !cnt; dist += (dist < 6 ? 1 : 2)) {
           const dirs = [[dist, 0], [-dist, 0], [0, dist], [0, -dist]];
           for (let k = 0; k < 4; k++) {
             const nx = x + dirs[k][0], ny = y + dirs[k][1];
@@ -645,11 +758,12 @@
     const aspect = workCanvas.width / workCanvas.height;
     const ref = refCoarse;
     const fine = refFine;
+    const fineHitMask = fine.landDil || fine.land;
     const scaleFactor = fine.w / ref.w;
     const maxW = Math.min(ref.w, ref.h * aspect);
 
     const scales = [];
-    for (let w = 16; w <= maxW * 1.02; w *= 1.12) scales.push(Math.max(8, Math.round(w)));
+    for (let w = 16; w <= maxW * 1.02; w *= 1.09) scales.push(Math.max(8, Math.round(w)));
     if (scales[scales.length - 1] !== Math.round(maxW)) scales.push(Math.round(maxW));
 
     const landByScale = [];
@@ -671,7 +785,7 @@
             const score = landScoreAt(
               lProbes.px, lProbes.py, oProbes.px, oProbes.py,
               refCoarseLand.land, refCoarseLand.w, refCoarseLand.h,
-              ox, oy, true
+              ox, oy, true, refCoarseLand.raw || refCoarseLand.land
             );
             if (score > bestLand.score) bestLand = { score, x: ox, y: oy, w, h };
           }
@@ -694,7 +808,7 @@
       if (Number.isFinite(scaleBest.score)) nccByScale.push(scaleBest);
     }
 
-    // retain top candidates globally AND across scale buckets so tiny corners can't dominate
+    // retain top candidates globally AND top 2 per scale bucket so decoys can't crowd out sparse maps
     const topCoarse = [];
     const addCandidate = (cand) => {
       if (!cand) return;
@@ -713,38 +827,41 @@
 
     const buckets = [[16, 40], [40, 75], [75, 125], [125, 220], [220, ref.w + 1]];
     for (const [lo, hi] of buckets) {
-      addCandidate(landByScale.find((c) => c.w >= lo && c.w < hi));
-      addCandidate(nccByScale.find((c) => c.w >= lo && c.w < hi));
+      landByScale.filter((c) => c.w >= lo && c.w < hi).slice(0, 2).forEach(addCandidate);
+      nccByScale.filter((c) => c.w >= lo && c.w < hi).slice(0, 2).forEach(addCandidate);
     }
 
-    // verify coarse candidates directly on refFine using blended RGB NCC + land-mask agreement
+    // verify coarse candidates on refFine using blended NCC + dilated-hit/strict-ocean land score
+    const verifyFactors = isSparse ? [0.96, 1, 1.04] : [1];
     let best = topCoarse[0] || { score: -Infinity, x: 0, y: 0, w: scales[0], h: Math.round(scales[0] / aspect) };
     let bestVerify = -Infinity;
     for (const c of topCoarse) {
-      const fw = Math.max(16, Math.min(fine.w, Math.round(c.w * scaleFactor)));
-      const fh = Math.max(16, Math.min(fine.h, Math.round(fw / aspect)));
-      if (fh > fine.h) continue;
-      const q = wrapGray(resizedGray(alignCanvas, fw, fh), fw, fh);
-      const probes = probesFromUVs(featUVs, fw, fh);
-      const stats = probeStats(q, probes);
-      const lProbes = featInfo ? probesFromUVs(featInfo.landUVs, fw, fh) : null;
-      const oProbes = featInfo ? probesFromUVs(featInfo.oceanUVs, fw, fh) : null;
       const cx = Math.round(c.x * scaleFactor), cy = Math.round(c.y * scaleFactor);
+      for (const vf of verifyFactors) {
+        const fw = Math.max(16, Math.min(fine.w, Math.round(c.w * scaleFactor * vf)));
+        const fh = Math.max(16, Math.min(fine.h, Math.round(fw / aspect)));
+        if (fh > fine.h) continue;
+        const q = wrapGray(resizedGray(alignCanvas, fw, fh), fw, fh);
+        const probes = probesFromUVs(featUVs, fw, fh);
+        const stats = probeStats(q, probes);
+        const lProbes = featInfo ? probesFromUVs(featInfo.landUVs, fw, fh) : null;
+        const oProbes = featInfo ? probesFromUVs(featInfo.oceanUVs, fw, fh) : null;
 
-      for (let oy = Math.max(0, cy - 16); oy <= Math.min(fine.h - fh, cy + 16); oy += 4) {
-        for (let ox = cx - 16; ox <= cx + 16; ox += 4) {
-          const ncc = nccAt(q, stats, probes, fine, ox, oy, true);
-          let combined = ncc;
-          if (lProbes && oProbes && fine.land) {
-            const ls = landScoreAt(
-              lProbes.px, lProbes.py, oProbes.px, oProbes.py,
-              fine.land, fine.w, fine.h, ox, oy, true
-            );
-            combined = isSparse ? (0.45 * ncc + 0.55 * ls) : (0.75 * ncc + 0.25 * ls);
-          }
-          if (combined > bestVerify) {
-            bestVerify = combined;
-            best = { score: ncc, combined, x: ox / scaleFactor, y: oy / scaleFactor, w: c.w, h: c.h };
+        for (let oy = Math.max(0, cy - 16); oy <= Math.min(fine.h - fh, cy + 16); oy += 4) {
+          for (let ox = cx - 16; ox <= cx + 16; ox += 4) {
+            const ncc = nccAt(q, stats, probes, fine, ox, oy, true);
+            let combined = ncc;
+            if (lProbes && oProbes && fine.land) {
+              const ls = landScoreAt(
+                lProbes.px, lProbes.py, oProbes.px, oProbes.py,
+                fineHitMask, fine.w, fine.h, ox, oy, true, fine.land
+              );
+              combined = isSparse ? (0.45 * ncc + 0.55 * ls) : (0.75 * ncc + 0.25 * ls);
+            }
+            if (combined > bestVerify) {
+              bestVerify = combined;
+              best = { score: ncc, combined, x: ox / scaleFactor, y: oy / scaleFactor, w: c.w * vf, h: (c.w * vf) / aspect };
+            }
           }
         }
       }
@@ -776,7 +893,7 @@
           if (lProbes && oProbes && fine.land) {
             const ls = landScoreAt(
               lProbes.px, lProbes.py, oProbes.px, oProbes.py,
-              fine.land, fine.w, fine.h, ox, oy, true
+              fineHitMask, fine.w, fine.h, ox, oy, true, fine.land
             );
             combined = isSparse ? (0.45 * ncc + 0.55 * ls) : (0.75 * ncc + 0.25 * ls);
           }
@@ -792,7 +909,7 @@
       }
     }
 
-    // final scale + sub-position refinement around the best fine match
+    // final scale + sub-position refinement (keep land blend for sparse open-ocean maps)
     const refineBaseW = fineBest.w;
     const refineBaseX = fineBest.x;
     const refineBaseY = fineBest.y;
@@ -804,11 +921,28 @@
       const q = wrapGray(g, w, h);
       const probes = probesFromUVs(featUVs, w, h);
       const stats = probeStats(q, probes);
+      const lProbes = isSparse && featInfo ? probesFromUVs(featInfo.landUVs, w, h) : null;
+      const oProbes = isSparse && featInfo ? probesFromUVs(featInfo.oceanUVs, w, h) : null;
+
       for (let oy = Math.max(0, refineBaseY - 12); oy <= Math.min(fine.h - h, refineBaseY + 12); oy++) {
         for (let ox = refineBaseX - 12; ox <= refineBaseX + 12; ox++) {
-          const score = nccAt(q, stats, probes, fine, ox, oy, true);
-          if (score > fineBest.score) {
-            fineBest.score = score;
+          const ncc = nccAt(q, stats, probes, fine, ox, oy, true);
+          if (lProbes && oProbes && fine.land) {
+            const ls = landScoreAt(
+              lProbes.px, lProbes.py, oProbes.px, oProbes.py,
+              fineHitMask, fine.w, fine.h, ox, oy, true, fine.land
+            );
+            const combined = 0.45 * ncc + 0.55 * ls;
+            if (combined > fineBest.combined) {
+              fineBest.combined = combined;
+              fineBest.score = ncc;
+              fineBest.x = ox;
+              fineBest.y = oy;
+              fineBest.w = w;
+              fineBest.h = h;
+            }
+          } else if (ncc > fineBest.score) {
+            fineBest.score = ncc;
             fineBest.x = ox;
             fineBest.y = oy;
             fineBest.w = w;
@@ -1224,6 +1358,11 @@
       lumArr[i] = lum;
       sprArr[i] = spr;
       if (lum < 68 || (lum >= 220 && spr <= 25)) continue;
+      // reject alpha-blended white connector lines over dark-blue ocean
+      const isBlendedWhiteLine = (pb - Math.max(pr, pg)) >= 14 &&
+        Math.abs(pr - pg) <= 18 &&
+        cosBgSim(pr, pg, pb, 255, 255, 255, bgR, bgG, bgB) >= 0.985;
+      if (isBlendedWhiteLine) continue;
       const lutD = lut.dist[lutKey(pr, pg, pb)];
       if (lutD > 130 * 130) continue;
       const greyOk = Math.abs(pr - pg) < 14 && Math.abs(pg - pb) < 14 && lutD < 45 * 45;
@@ -1326,6 +1465,11 @@
         const spread = Math.max(mr, mg, mb) - Math.min(mr, mg, mb);
         if (luminance >= 220 && spread <= 25) continue;
 
+        const isBlendedWhiteLine = (mb - Math.max(mr, mg)) >= 14 &&
+          Math.abs(mr - mg) <= 18 &&
+          cosBgSim(mr, mg, mb, 255, 255, 255, bgR, bgG, bgB) >= 0.985;
+        if (isBlendedWhiteLine) continue;
+
         const hit = nearestEntry(mr, mg, mb, entries);
         if (!hit.entry || hit.distance > 130 * 130) continue;
 
@@ -1368,10 +1512,10 @@
       }
     }
 
-    // colour-aware NMS
+    // colour-aware NMS (r*1.02 avoids splitting single circles inside merged chains)
     candidates.sort((a, b) => a.score - b.score);
     const picked = [];
-    const sameSep2 = Math.pow(smallMode ? Math.max(2.9, r * 0.90) : Math.max(3.5, r * 0.80), 2);
+    const sameSep2 = Math.pow(smallMode ? Math.max(2.9, r * 0.92) : Math.max(3.5, r * 1.02), 2);
     const diffSep2 = Math.pow(smallMode ? Math.max(2.5, r * 0.45) : Math.max(3, r * 0.45), 2);
     for (const c of candidates) {
       if (picked.length >= 2000) break;
@@ -1630,15 +1774,16 @@
       }
 
       // shape classification: triangle vs circle vs square
+      // avoid eroding the single anti-aliased apex pixel on <=8px-tall triangles
       const coreTol2 = 26 * 26;
       const coreIdx = [];
       for (let i = 0; i < count; i++) {
         const dr = pixR[i] - mr, dg = pixG[i] - mg, db = pixB[i] - mb;
         if (dr * dr + dg * dg + db * db <= coreTol2) coreIdx.push(i);
       }
-      const useCore = coreIdx.length >= 6 && !smallMode;
+      const useCore = coreIdx.length >= 6 && !smallMode && (maxY - minY + 1) >= 9;
       const sCount = useCore ? coreIdx.length : count;
-      let sMinX = rw, sMaxX = 0, sMinY = rw + h, sMaxY = 0;
+      let sMinX = rw, sMaxX = 0, sMinY = rh, sMaxY = 0;
       for (let k = 0; k < sCount; k++) {
         const i = useCore ? coreIdx[k] : k;
         const lx = pixLX[i], ly = pixLY[i];
@@ -1653,8 +1798,9 @@
 
       const topCut = sMinY + sBoxH / 3;
       const botCut = sMaxY - sBoxH / 3;
+      const midY = 0.5 * (sMinY + sMaxY);
       let topMin = rw, topMax = -1, botMin = rw, botMax = -1;
-      let topMass = 0, botMass = 0;
+      let topMass = 0, botMass = 0, topCnt = 0, botCnt = 0;
       for (let k = 0; k < sCount; k++) {
         const i = useCore ? coreIdx[k] : k;
         const lx = pixLX[i], ly = pixLY[i];
@@ -1669,6 +1815,8 @@
           if (lx > botMax) botMax = lx;
           botMass += pLum;
         }
+        if (ly < midY) topCnt++;
+        else if (ly > midY) botCnt++;
       }
       const topW = topMax >= topMin ? topMax - topMin + 1 : 0;
       const botW = botMax >= botMin ? botMax - botMin + 1 : 0;
@@ -1676,6 +1824,7 @@
       let isTriangle = !usedBounded && (
         (sFill < 0.66 && botW > topW * 1.25) ||
         (sFill < 0.78 && botW > topW * 1.55) ||
+        (sFill < 0.76 && botCnt > Math.max(1, topCnt) * 1.85 && botW > topW * 1.15) ||
         (smallMode && sCount <= 9 && sBoxH >= 2 && sBoxW <= 4 && (botW > topW || botMass > topMass * 1.35))
       );
 
@@ -1799,9 +1948,15 @@
       for (const q of points) {
         const dx = q.x - p.x, dy = q.y - p.y;
         const cd2 = (q.mr - p.mr) * (q.mr - p.mr) + (q.mg - p.mg) * (q.mg - p.mg) + (q.mb - p.mb) * (q.mb - p.mb);
-        const minSep = cd2 < 45 * 45
-          ? Math.min(smallMode ? r * 0.85 : r * 0.80, 0.45 * Math.max(q.dim, p.dim))
-          : 0.35 * Math.min(q.dim, p.dim);
+        let minSep;
+        if (cd2 < 45 * 45) {
+          const bothBnd = p.usedBounded && q.usedBounded;
+          minSep = (bothBnd && !smallMode)
+            ? Math.max(r * 1.02, 0.55 * Math.max(q.dim, p.dim))
+            : Math.min(smallMode ? r * 0.85 : r * 1.00, bothBnd ? r * 1.02 : 0.45 * Math.max(q.dim, p.dim));
+        } else {
+          minSep = 0.35 * Math.min(q.dim, p.dim);
+        }
         if (dx * dx + dy * dy < minSep * minSep) {
           dup = true;
           break;
@@ -1889,7 +2044,7 @@
             gySum += (err * dy) / dist;
           }
           const stepX = (gxSum / arcX.length) + 0.15 * (cxFit - p.x);
-          const stepY = (gySum / arcY.length) + 0.15 * (cyFit - p.y);
+          const stepY = (gySum / arcX.length) + 0.15 * (cyFit - p.y);
           cxFit -= 0.7 * stepX;
           cyFit -= 0.7 * stepY;
         }
