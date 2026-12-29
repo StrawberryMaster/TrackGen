@@ -24,7 +24,9 @@
   const WORK_MAX_WIDTH = 2048;       // preserve native pixel detail up to 2048px wide
 
   let refCoarse = null;             // { w, h, gray }
-  let refFine = null;
+  let refFine = null;               // { w, h, gray, land }
+  let refCoarseLand = null;         // { w, h, land } (max-pooled + 1px dilated binary land mask)
+  let refOcean = [11, 10, 50];      // median ocean colour estimated from reference map
   let refImage = null;              // cached full-resolution reference Image for background checks
   let referencePromise = null;
   let selectedFile = null;          // set by file picker, drag & drop, or paste
@@ -112,11 +114,26 @@
         if (!blob) continue;
         e.preventDefault();
         const ext = item.type.split("/")[1]?.replace("jpeg", "jpg") || "png";
-        const file = blob.name ? blob : new File([blob], `pasted-image.${ext}`, { type: item.type });
+        const file = blob.name ? blob : new File([blob], `pasted - image.${ext} `, { type: item.type });
         setSelectedFile(file);
         return;
       }
     });
+  }
+
+  function estimateBackgroundColor(data, w, h) {
+    const rs = [], gs = [], bs = [];
+    for (let iy = 0; iy < 9; iy++) {
+      const y = Math.min(h - 1, Math.floor((iy + 0.5) * h / 9));
+      for (let ix = 0; ix < 11; ix++) {
+        const x = Math.min(w - 1, Math.floor((ix + 0.5) * w / 11));
+        const p = (y * w + x) * 4;
+        rs.push(data[p]); gs.push(data[p + 1]); bs.push(data[p + 2]);
+      }
+    }
+    rs.sort((a, b) => a - b); gs.sort((a, b) => a - b); bs.sort((a, b) => a - b);
+    const mid = rs.length >> 1;
+    return [rs[mid], gs[mid], bs[mid]];
   }
 
   function grayFromImageData(data, w, h) {
@@ -127,7 +144,7 @@
     return g;
   }
 
-  // light separable blur [1,2,1]/4 - this reduces the influence of track dots when matching
+  // light separable blur [1,2,1]/4 - this reduces the influence of track dots/noise when matching
   function blurGray(g, w, h) {
     const tmp = new Float32Array(g.length);
     for (let y = 0; y < h; y++) {
@@ -147,6 +164,67 @@
         g[mid + x] = (tmp[up + x] + 2 * tmp[mid + x] + tmp[dn + x]) * 0.25;
       }
     }
+  }
+
+  // separable binary dilation / erosion (square kernel radius r)
+  function dilateBinary(src, w, h, r) {
+    if (r <= 0) return src.slice();
+    const tmp = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) {
+      const row = y * w;
+      let count = 0;
+      const xEnd = Math.min(w - 1, r);
+      for (let x = 0; x <= xEnd; x++) count += src[row + x];
+      for (let x = 0; x < w; x++) {
+        tmp[row + x] = count > 0 ? 1 : 0;
+        if (x - r >= 0) count -= src[row + x - r];
+        if (x + r + 1 < w) count += src[row + x + r + 1];
+      }
+    }
+    const out = new Uint8Array(w * h);
+    for (let x = 0; x < w; x++) {
+      let count = 0;
+      const yEnd = Math.min(h - 1, r);
+      for (let y = 0; y <= yEnd; y++) count += tmp[y * w + x];
+      for (let y = 0; y < h; y++) {
+        out[y * w + x] = count > 0 ? 1 : 0;
+        if (y - r >= 0) count -= tmp[(y - r) * w + x];
+        if (y + r + 1 < h) count += tmp[(y + r + 1) * w + x];
+      }
+    }
+    return out;
+  }
+
+  function erodeBinary(src, w, h, r) {
+    if (r <= 0) return src.slice();
+    const tmp = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) {
+      const row = y * w;
+      let count = 0;
+      for (let x = -r; x <= r; x++) {
+        if (x >= 0 && x < w) count += src[row + x];
+      }
+      for (let x = 0; x < w; x++) {
+        const valid = Math.min(w - 1, x + r) - Math.max(0, x - r) + 1;
+        tmp[row + x] = (count === valid && valid > 0) ? 1 : 0;
+        if (x - r >= 0) count -= src[row + x - r];
+        if (x + r + 1 < w) count += src[row + x + r + 1];
+      }
+    }
+    const out = new Uint8Array(w * h);
+    for (let x = 0; x < w; x++) {
+      let count = 0;
+      for (let y = -r; y <= r; y++) {
+        if (y >= 0 && y < h) count += tmp[y * w + x];
+      }
+      for (let y = 0; y < h; y++) {
+        const valid = Math.min(h - 1, y + r) - Math.max(0, y - r) + 1;
+        out[y * w + x] = (count === valid && valid > 0) ? 1 : 0;
+        if (y - r >= 0) count -= tmp[(y - r) * w + x];
+        if (y + r + 1 < h) count += tmp[(y + r + 1) * w + x];
+      }
+    }
+    return out;
   }
 
   function resizedGray(srcCanvas, w, h) {
@@ -173,6 +251,34 @@
           fine.height = FINE_H;
           const fctx = fine.getContext("2d", { willReadFrequently: true });
           fctx.drawImage(img, 0, 0, FINE_W, FINE_H);
+          const fineData = fctx.getImageData(0, 0, FINE_W, FINE_H).data;
+          refOcean = estimateBackgroundColor(fineData, FINE_W, FINE_H);
+
+          // build fine & max-pooled coarse land-presence grids so tiny islands survive downscaling
+          const fineLand = new Uint8Array(FINE_W * FINE_H);
+          const coarseRaw = new Uint8Array(COARSE_W * COARSE_H);
+          const sxRatio = FINE_W / COARSE_W;
+          const syRatio = FINE_H / COARSE_H;
+          const [bgR, bgG, bgB] = refOcean;
+
+          for (let y = 0; y < FINE_H; y++) {
+            const cy = Math.min(COARSE_H - 1, (y / syRatio) | 0);
+            const rowF = y * FINE_W;
+            const rowC = cy * COARSE_W;
+            for (let x = 0; x < FINE_W; x++) {
+              const p = (rowF + x) * 4;
+              const diff = Math.abs(fineData[p] - bgR) +
+                Math.abs(fineData[p + 1] - bgG) +
+                Math.abs(fineData[p + 2] - bgB);
+              if (diff > 24) {
+                fineLand[rowF + x] = 1;
+                const cx = Math.min(COARSE_W - 1, (x / sxRatio) | 0);
+                coarseRaw[rowC + cx] = 1;
+              }
+            }
+          }
+          // 1px dilation tolerates coarse grid step shifts when matching sparse island anchors
+          const coarseLandDil = dilateBinary(coarseRaw, COARSE_W, COARSE_H, 1);
 
           const coarse = document.createElement("canvas");
           coarse.width = COARSE_W;
@@ -180,9 +286,19 @@
           const cctx = coarse.getContext("2d", { willReadFrequently: true });
           cctx.drawImage(fine, 0, 0, COARSE_W, COARSE_H);
 
-          refCoarse = { w: COARSE_W, h: COARSE_H, gray: grayFromImageData(cctx.getImageData(0, 0, COARSE_W, COARSE_H).data, COARSE_W, COARSE_H) };
+          refCoarse = {
+            w: COARSE_W,
+            h: COARSE_H,
+            gray: grayFromImageData(cctx.getImageData(0, 0, COARSE_W, COARSE_H).data, COARSE_W, COARSE_H)
+          };
           blurGray(refCoarse.gray, COARSE_W, COARSE_H);
-          refFine = { w: FINE_W, h: FINE_H, gray: grayFromImageData(fctx.getImageData(0, 0, FINE_W, FINE_H).data, FINE_W, FINE_H) };
+          refCoarseLand = { w: COARSE_W, h: COARSE_H, land: coarseLandDil, raw: coarseRaw };
+          refFine = {
+            w: FINE_W,
+            h: FINE_H,
+            gray: grayFromImageData(fineData, FINE_W, FINE_H),
+            land: fineLand
+          };
           blurGray(refFine.gray, FINE_W, FINE_H);
           resolve();
         } catch (err) {
@@ -247,6 +363,38 @@
     return (sqr / n - qStats.mean * rMean) / Math.sqrt(qStats.variance * rVar);
   }
 
+  // fast max-pooled binary land-presence score: rewards hitting every tiny island
+  // anchor while penalizing false continents placed inside open ocean
+  function landScoreAt(landPx, landPy, oceanPx, oceanPy, refLand, rw, rh, ox, oy, wrapX) {
+    const nLand = landPx.length;
+    const nOcean = oceanPx.length;
+    if (!nLand) return -2;
+
+    let hits = 0;
+    for (let k = 0; k < nLand; k++) {
+      const ry = oy + landPy[k];
+      if (ry < 0 || ry >= rh) return -2;
+      let rx = ox + landPx[k];
+      if (wrapX) rx = ((rx % rw) + rw) % rw;
+      else if (rx < 0 || rx >= rw) return -2;
+      if (refLand[ry * rw + rx]) hits++;
+    }
+
+    let falseLand = 0;
+    for (let k = 0; k < nOcean; k++) {
+      const ry = oy + oceanPy[k];
+      if (ry < 0 || ry >= rh) continue;
+      let rx = ox + oceanPx[k];
+      if (wrapX) rx = ((rx % rw) + rw) % rw;
+      else if (rx < 0 || rx >= rw) continue;
+      if (refLand[ry * rw + rx]) falseLand++;
+    }
+
+    const hitRate = hits / nLand;
+    const falseRate = nOcean ? (falseLand / nOcean) : 0;
+    return hitRate - 1.5 * falseRate;
+  }
+
   function wrapGray(g, w, h) {
     // keep the raw typed array indexable while carrying its dimensions
     g.width = w;
@@ -254,7 +402,8 @@
     return g;
   }
 
-  // mask out white basin/track lines and vivid markers so georeferencing locks onto coastlines/land
+  // mask out vivid markers, alpha-blended downscaled white/grey connector lines,
+  // and dark downsampling ringing halos, while keeping thick snow/ice intact
   function cleanAlignmentCanvas(workCanvas) {
     const w = workCanvas.width, h = workCanvas.height;
     const clean = document.createElement("canvas");
@@ -265,125 +414,220 @@
     const imgData = cctx.getImageData(0, 0, w, h);
     const d = imgData.data;
 
-    const rawMask = new Uint8Array(w * h);
-    for (let i = 0, p = 0; i < rawMask.length; i++, p += 4) {
+    const bg = estimateBackgroundColor(d, w, h);
+    const [bgR, bgG, bgB] = bg;
+    const bgLum = 0.299 * bgR + 0.587 * bgG + 0.114 * bgB;
+    const drDen = Math.max(1, 255 - bgR);
+    const dgDen = Math.max(1, 255 - bgG);
+    const dbDen = Math.max(1, 255 - bgB);
+
+    const n = w * h;
+    const isVivid = new Uint8Array(n);
+    const candLine = new Uint8Array(n);
+    const rawWhite = new Uint8Array(n);
+
+    for (let i = 0, p = 0; i < n; i++, p += 4) {
       const r = d[p], g = d[p + 1], b = d[p + 2];
       const mn = Math.min(r, g, b), mx = Math.max(r, g, b);
       const spread = mx - mn;
-      const isWhiteLine = mn >= 195 && spread <= 35;
-      const isVividMarker = mx >= 150 && (spread >= 95 || (b > r + 35 && g > 140));
-      if (isWhiteLine || isVividMarker) rawMask[i] = 1;
+
+      // catch vivid markers plus downscaled light-blue/cyan TD/TS/extratropical dots & triangles
+      if ((mx >= 150 && (spread >= 90 || (b > r + 35 && g > 130))) ||
+        (b >= 145 && g >= 115 && b > r + 25)) {
+        isVivid[i] = 1;
+      }
+
+      // pure white line or alpha-blended white/grey connector line over ocean background
+      const isPureW = (mn >= 195 && spread <= 35);
+      if (isPureW) rawWhite[i] = 1;
+
+      const tr = (r - bgR) / drDen;
+      const tg = (g - bgG) / dgDen;
+      const tb = (b - bgB) / dbDen;
+      const tMin = Math.min(tr, tg, tb);
+      const tMax = Math.max(tr, tg, tb);
+      const isBlendW = (tMin >= 0.12 && tMax <= 1.05 && (tMax - tMin) <= 0.18);
+
+      if (isPureW || isBlendW) candLine[i] = 1;
     }
 
-    // dilate by 2px so anti-aliased rims around lines/markers don't bleed into resizedGray
-    const mask = new Uint8Array(w * h);
-    for (let y = 0; y < h; y++) {
-      for (let x = 0; x < w; x++) {
-        if (!rawMask[y * w + x]) continue;
-        for (let dy = -2; dy <= 2; dy++) {
-          const ny = y + dy;
-          if (ny < 0 || ny >= h) continue;
-          for (let dx = -2; dx <= 2; dx++) {
-            const nx = x + dx;
-            if (nx >= 0 && nx < w) mask[ny * w + nx] = 1;
+    // separate thick snow/ice caps (e.g. Greenland) from thin track/grid lines
+    const thickWhite = dilateBinary(erodeBinary(candLine, w, h, 2), w, h, 2);
+    const nearThick = dilateBinary(thickWhite, w, h, 3);
+    const thinCand = new Uint8Array(n);
+    for (let i = 0; i < n; i++) {
+      if (candLine[i] && !nearThick[i]) thinCand[i] = 1;
+    }
+
+    // geodesically follow thin white/grey line components connected to vivid markers
+    const seedDil = dilateBinary(isVivid, w, h, 1);
+    const visited = new Uint8Array(n);
+    const stack = new Int32Array(n);
+    let sp = 0;
+    for (let i = 0; i < n; i++) {
+      if (thinCand[i] && seedDil[i]) {
+        visited[i] = 1;
+        stack[sp++] = i;
+      }
+    }
+    while (sp > 0) {
+      const idx = stack[--sp];
+      const y = (idx / w) | 0;
+      const x = idx - y * w;
+      for (let dy = -1; dy <= 1; dy++) {
+        const ny = y + dy;
+        if (ny < 0 || ny >= h) continue;
+        const row = ny * w;
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = x + dx;
+          if (nx < 0 || nx >= w) continue;
+          const ni = row + nx;
+          if (thinCand[ni] && !visited[ni]) {
+            visited[ni] = 1;
+            stack[sp++] = ni;
           }
         }
       }
     }
 
+    const rawMask = new Uint8Array(n);
+    for (let i = 0; i < n; i++) {
+      if (isVivid[i] || visited[i] || (rawWhite[i] && !nearThick[i])) {
+        rawMask[i] = 1;
+      }
+    }
+
+    // dilate slightly more on low-res thumbnails to cover anti-aliased rims
+    const dilR = Math.min(w, h) < 420 ? 3 : 2;
+    let mask = dilateBinary(rawMask, w, h, dilR);
+
+    // remove dark downsampling ringing halos adjacent to masked tracks
+    const nearMask = dilateBinary(mask, w, h, 2);
+    for (let i = 0, p = 0; i < n; i++, p += 4) {
+      if (!mask[i] && nearMask[i]) {
+        const lum = 0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2];
+        if (lum < bgLum - 7) mask[i] = 1;
+      }
+    }
+
+    // inpaint masked pixels from nearest unmasked neighbors (fallback to ocean median)
     const out = new Uint8ClampedArray(d);
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
-        if (!mask[y * w + x]) continue;
+        const i = y * w + x;
+        if (!mask[i]) continue;
         let sr = 0, sg = 0, sb = 0, cnt = 0;
         for (let dist = 1; dist <= 25 && !cnt; dist += 2) {
           const dirs = [[dist, 0], [-dist, 0], [0, dist], [0, -dist]];
           for (let k = 0; k < 4; k++) {
             const nx = x + dirs[k][0], ny = y + dirs[k][1];
-            if (nx >= 0 && nx < w && ny >= 0 && ny < h && !mask[ny * w + nx]) {
-              const np = (ny * w + nx) * 4;
-              sr += d[np]; sg += d[np + 1]; sb += d[np + 2];
-              cnt++;
+            if (nx >= 0 && nx < w && ny >= 0 && ny < h) {
+              const ni = ny * w + nx;
+              if (!mask[ni]) {
+                const np = ni * 4;
+                sr += d[np]; sg += d[np + 1]; sb += d[np + 2];
+                cnt++;
+              }
             }
           }
         }
-        const p = (y * w + x) * 4;
+        const p = i * 4;
         if (cnt > 0) {
           out[p] = Math.round(sr / cnt);
           out[p + 1] = Math.round(sg / cnt);
           out[p + 2] = Math.round(sb / cnt);
         } else {
-          out[p] = 11; out[p + 1] = 10; out[p + 2] = 50;
+          out[p] = bgR; out[p + 1] = bgG; out[p + 2] = bgB;
         }
       }
     }
 
     imgData.data.set(out);
     cctx.putImageData(imgData, 0, 0);
-    return clean;
+    return { canvas: clean, mask, bg };
   }
 
-  // sample normalized (u, v) probe positions weighted toward land/coastline features
-  // so small islands (e.g. Hawaii) pin the scale just as strongly as large landmasses
-  function buildFeatureProbeUVs(canvas, points) {
+  // sample normalized (u, v) probe positions weighted toward land/coastline features,
+  // excluding masked track/ringing pixels and keeping ocean probes balanced
+  function buildFeatureProbeUVs(canvas, points, mask, bg) {
     const w = canvas.width, h = canvas.height;
     const d = canvas.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, w, h).data;
+    const [bgR, bgG, bgB] = bg || estimateBackgroundColor(d, w, h);
 
-    // estimate dominant background color (ocean) via median of a coarse grid
-    const rs = [], gs = [], bs = [];
-    for (let iy = 0; iy < 9; iy++) {
-      const y = Math.min(h - 1, Math.floor((iy + 0.5) * h / 9));
-      for (let ix = 0; ix < 11; ix++) {
-        const x = Math.min(w - 1, Math.floor((ix + 0.5) * w / 11));
-        const p = (y * w + x) * 4;
-        rs.push(d[p]); gs.push(d[p + 1]); bs.push(d[p + 2]);
-      }
-    }
-    rs.sort((a, b) => a - b); gs.sort((a, b) => a - b); bs.sort((a, b) => a - b);
-    const mid = rs.length >> 1;
-    const bgR = rs[mid], bgG = gs[mid], bgB = bs[mid];
+    const gxN = 48, gyN = 34;
+    const landUV = [], oceanUV = [];
+    let landCells = 0;
 
-    const gxN = 44, gyN = 30;
-    const featUV = [], bgUV = [];
+    // first pass: threshold 28, fallback to 20 if sparse open-ocean map
+    for (const thresh of [28, 20]) {
+      landUV.length = 0;
+      oceanUV.length = 0;
+      landCells = 0;
 
-    for (let gy = 0; gy < gyN; gy++) {
-      const y0 = Math.floor(gy * h / gyN);
-      const y1 = Math.max(y0 + 1, Math.floor((gy + 1) * h / gyN));
-      for (let gx = 0; gx < gxN; gx++) {
-        const x0 = Math.floor(gx * w / gxN);
-        const x1 = Math.max(x0 + 1, Math.floor((gx + 1) * w / gxN));
+      for (let gy = 0; gy < gyN; gy++) {
+        const y0 = Math.floor(gy * h / gyN);
+        const y1 = Math.max(y0 + 1, Math.floor((gy + 1) * h / gyN));
+        for (let gx = 0; gx < gxN; gx++) {
+          const x0 = Math.floor(gx * w / gxN);
+          const x1 = Math.max(x0 + 1, Math.floor((gx + 1) * w / gxN));
 
-        let bestDiff = -1, bestX = (x0 + x1) >> 1, bestY = (y0 + y1) >> 1;
-        for (let sy = 0; sy < 4; sy++) {
-          const py = Math.min(h - 1, y0 + Math.floor((sy + 0.5) * (y1 - y0) / 4));
-          for (let sx = 0; sx < 4; sx++) {
-            const px = Math.min(w - 1, x0 + Math.floor((sx + 0.5) * (x1 - x0) / 4));
-            if (points && points.some((pt) => Math.hypot(px - pt.x, py - pt.y) <= pt.dim * 1.25)) continue;
-            const p = (py * w + px) * 4;
-            const diff = Math.abs(d[p] - bgR) + Math.abs(d[p + 1] - bgG) + Math.abs(d[p + 2] - bgB);
-            if (diff > bestDiff) {
-              bestDiff = diff;
-              bestX = px;
-              bestY = py;
+          let bestDiff = -1, bestX = (x0 + x1) >> 1, bestY = (y0 + y1) >> 1;
+          let validSample = false;
+          for (let sy = 0; sy < 4; sy++) {
+            const py = Math.min(h - 1, y0 + Math.floor((sy + 0.5) * (y1 - y0) / 4));
+            for (let sx = 0; sx < 4; sx++) {
+              const px = Math.min(w - 1, x0 + Math.floor((sx + 0.5) * (x1 - x0) / 4));
+              if (mask && mask[py * w + px]) continue;
+              if (points && points.some((pt) => Math.hypot(px - pt.x, py - pt.y) <= pt.dim * 1.25)) continue;
+              validSample = true;
+              const p = (py * w + px) * 4;
+              const diff = Math.abs(d[p] - bgR) + Math.abs(d[p + 1] - bgG) + Math.abs(d[p + 2] - bgB);
+              if (diff > bestDiff) {
+                bestDiff = diff;
+                bestX = px;
+                bestY = py;
+              }
+            }
+          }
+
+          if (!validSample) continue;
+          if (bestDiff > thresh) {
+            landUV.push([bestX / w, bestY / h]);
+            landCells++;
+          } else {
+            const mx = (x0 + x1) >> 1, my = (y0 + y1) >> 1;
+            if (!mask || !mask[my * w + mx]) {
+              oceanUV.push([mx / w, my / h]);
             }
           }
         }
+      }
+      if (landUV.length >= 16) break;
+    }
 
-        if (bestDiff > 28) {
-          featUV.push([bestX / w, bestY / h]);
-        } else if ((gx + gy) % 3 === 0) {
-          bgUV.push([((x0 + x1) * 0.5) / w, ((y0 + y1) * 0.5) / h]);
-        }
+    if (landUV.length < 6) return null;
+
+    // keep ocean probes evenly subsampled and balanced against land probes
+    const maxOcean = Math.max(48, Math.min(180, landUV.length * 4));
+    let sampledOcean = oceanUV;
+    if (oceanUV.length > maxOcean) {
+      sampledOcean = [];
+      const stride = oceanUV.length / maxOcean;
+      for (let i = 0; i < maxOcean; i++) {
+        sampledOcean.push(oceanUV[Math.min(oceanUV.length - 1, Math.floor(i * stride))]);
       }
     }
 
-    // fallback to uniform probes if feature set is too small
-    if (featUV.length < 15) return null;
-    return featUV.concat(bgUV);
+    return {
+      landUVs: landUV,
+      oceanUVs: sampledOcean,
+      allUVs: landUV.concat(sampledOcean),
+      landFrac: landCells / Math.max(1, landCells + oceanUV.length)
+    };
   }
 
   function probesFromUVs(uvs, w, h) {
-    if (!uvs) return makeProbes(w, h, 36, 26);
+    if (!uvs || !uvs.length) return makeProbes(w, h, 36, 26);
     const px = new Int32Array(uvs.length);
     const py = new Int32Array(uvs.length);
     for (let k = 0; k < uvs.length; k++) {
@@ -393,51 +637,89 @@
     return { px, py, n: uvs.length };
   }
 
-  // georeferencing (supports crops crossing ±180° antimeridian)
+  // hybrid georeferencing (supports sparse-island open-ocean thumbnails & ±180° wrapping)
   function findCrop(workCanvas) {
-    const alignCanvas = cleanAlignmentCanvas(workCanvas);
-    const featUVs = buildFeatureProbeUVs(alignCanvas, null);
+    const { canvas: alignCanvas, mask: alignMask, bg } = cleanAlignmentCanvas(workCanvas);
+    const featInfo = buildFeatureProbeUVs(alignCanvas, null, alignMask, bg);
+    const featUVs = featInfo ? featInfo.allUVs : null;
     const aspect = workCanvas.width / workCanvas.height;
     const ref = refCoarse;
+    const fine = refFine;
+    const scaleFactor = fine.w / ref.w;
     const maxW = Math.min(ref.w, ref.h * aspect);
+
     const scales = [];
     for (let w = 16; w <= maxW * 1.02; w *= 1.12) scales.push(Math.max(8, Math.round(w)));
     if (scales[scales.length - 1] !== Math.round(maxW)) scales.push(Math.round(maxW));
 
-    const coarseByScale = [];
+    const landByScale = [];
+    const nccByScale = [];
+    const isSparse = !featInfo || featInfo.landFrac < 0.08;
 
-    // coarse pass: keep the best position per scale so tiny scales can't hide the true zoom
+    // coarse pass: run max-pooled land-presence matching AND feature-aware RGB NCC
     for (const candidate of scales) {
       const w = Math.min(candidate, ref.w);
       const h = Math.max(8, Math.min(ref.h, Math.round(w / aspect)));
+      const step = w < 100 ? 2 : 4;
+
+      if (featInfo && refCoarseLand) {
+        const lProbes = probesFromUVs(featInfo.landUVs, w, h);
+        const oProbes = probesFromUVs(featInfo.oceanUVs, w, h);
+        let bestLand = { score: -Infinity, x: 0, y: 0, w, h };
+        for (let oy = 0; oy + h <= refCoarseLand.h; oy += step) {
+          for (let ox = 0; ox < refCoarseLand.w; ox += step) {
+            const score = landScoreAt(
+              lProbes.px, lProbes.py, oProbes.px, oProbes.py,
+              refCoarseLand.land, refCoarseLand.w, refCoarseLand.h,
+              ox, oy, true
+            );
+            if (score > bestLand.score) bestLand = { score, x: ox, y: oy, w, h };
+          }
+        }
+        if (Number.isFinite(bestLand.score)) landByScale.push(bestLand);
+      }
+
       const g = resizedGray(alignCanvas, w, h);
       const q = wrapGray(g, w, h);
-      const probes = makeProbes(w, h, 20, 15);
+      const probes = isSparse && featUVs ? probesFromUVs(featUVs, w, h) : makeProbes(w, h, 20, 15);
       const stats = probeStats(q, probes);
-      const step = w < 140 ? 2 : 4;
 
       let scaleBest = { score: -Infinity, x: 0, y: 0, w, h };
       for (let oy = 0; oy + h <= ref.h; oy += step) {
         for (let ox = 0; ox < ref.w; ox += step) {
           const score = nccAt(q, stats, probes, ref, ox, oy, true);
-          if (score > scaleBest.score) {
-            scaleBest = { score, x: ox, y: oy, w, h };
-          }
+          if (score > scaleBest.score) scaleBest = { score, x: ox, y: oy, w, h };
         }
       }
-      if (Number.isFinite(scaleBest.score)) coarseByScale.push(scaleBest);
+      if (Number.isFinite(scaleBest.score)) nccByScale.push(scaleBest);
     }
 
-    coarseByScale.sort((a, b) => b.score - a.score);
-    const topCoarse = coarseByScale.slice(0, 10);
-    const bestLarge = coarseByScale.find((c) => c.w >= 36);
-    if (bestLarge && !topCoarse.includes(bestLarge)) topCoarse.push(bestLarge);
+    // retain top candidates globally AND across scale buckets so tiny corners can't dominate
+    const topCoarse = [];
+    const addCandidate = (cand) => {
+      if (!cand) return;
+      const dup = topCoarse.some((c) =>
+        Math.abs(c.w - cand.w) <= Math.max(4, cand.w * 0.08) &&
+        Math.abs(c.x - cand.x) <= 6 &&
+        Math.abs(c.y - cand.y) <= 6
+      );
+      if (!dup) topCoarse.push(cand);
+    };
 
-    // verify top coarse scale candidates directly on refFine before full fine search
-    const fine = refFine;
-    const scaleFactor = fine.w / ref.w;
+    landByScale.sort((a, b) => b.score - a.score);
+    nccByScale.sort((a, b) => b.score - a.score);
+    landByScale.slice(0, 10).forEach(addCandidate);
+    nccByScale.slice(0, 8).forEach(addCandidate);
+
+    const buckets = [[16, 40], [40, 75], [75, 125], [125, 220], [220, ref.w + 1]];
+    for (const [lo, hi] of buckets) {
+      addCandidate(landByScale.find((c) => c.w >= lo && c.w < hi));
+      addCandidate(nccByScale.find((c) => c.w >= lo && c.w < hi));
+    }
+
+    // verify coarse candidates directly on refFine using blended RGB NCC + land-mask agreement
     let best = topCoarse[0] || { score: -Infinity, x: 0, y: 0, w: scales[0], h: Math.round(scales[0] / aspect) };
-    let bestFineVerify = -Infinity;
+    let bestVerify = -Infinity;
     for (const c of topCoarse) {
       const fw = Math.max(16, Math.min(fine.w, Math.round(c.w * scaleFactor)));
       const fh = Math.max(16, Math.min(fine.h, Math.round(fw / aspect)));
@@ -445,13 +727,24 @@
       const q = wrapGray(resizedGray(alignCanvas, fw, fh), fw, fh);
       const probes = probesFromUVs(featUVs, fw, fh);
       const stats = probeStats(q, probes);
+      const lProbes = featInfo ? probesFromUVs(featInfo.landUVs, fw, fh) : null;
+      const oProbes = featInfo ? probesFromUVs(featInfo.oceanUVs, fw, fh) : null;
       const cx = Math.round(c.x * scaleFactor), cy = Math.round(c.y * scaleFactor);
+
       for (let oy = Math.max(0, cy - 16); oy <= Math.min(fine.h - fh, cy + 16); oy += 4) {
         for (let ox = cx - 16; ox <= cx + 16; ox += 4) {
-          const score = nccAt(q, stats, probes, fine, ox, oy, true);
-          if (score > bestFineVerify) {
-            bestFineVerify = score;
-            best = { score, x: ox / scaleFactor, y: oy / scaleFactor, w: c.w, h: c.h };
+          const ncc = nccAt(q, stats, probes, fine, ox, oy, true);
+          let combined = ncc;
+          if (lProbes && oProbes && fine.land) {
+            const ls = landScoreAt(
+              lProbes.px, lProbes.py, oProbes.px, oProbes.py,
+              fine.land, fine.w, fine.h, ox, oy, true
+            );
+            combined = isSparse ? (0.45 * ncc + 0.55 * ls) : (0.75 * ncc + 0.25 * ls);
+          }
+          if (combined > bestVerify) {
+            bestVerify = combined;
+            best = { score: ncc, combined, x: ox / scaleFactor, y: oy / scaleFactor, w: c.w, h: c.h };
           }
         }
       }
@@ -461,9 +754,9 @@
     const baseX = best.x * scaleFactor;
     const baseY = best.y * scaleFactor;
     const baseW = best.w * scaleFactor;
-    const fineBest = { score: -Infinity, x: baseX, y: baseY, w: baseW, h: best.h * scaleFactor };
+    const fineBest = { score: -Infinity, combined: -Infinity, x: baseX, y: baseY, w: baseW, h: best.h * scaleFactor };
 
-    const radius = Math.max(60, Math.round(baseW * 0.14));
+    const radius = Math.max(48, Math.round(baseW * 0.14));
     const factors = [0.88, 0.92, 0.96, 1, 1.04, 1.08, 1.12];
     for (const factor of factors) {
       const w = Math.max(16, Math.min(fine.w, Math.round(baseW * factor)));
@@ -473,12 +766,23 @@
       const q = wrapGray(g, w, h);
       const probes = probesFromUVs(featUVs, w, h);
       const stats = probeStats(q, probes);
+      const lProbes = featInfo ? probesFromUVs(featInfo.landUVs, w, h) : null;
+      const oProbes = featInfo ? probesFromUVs(featInfo.oceanUVs, w, h) : null;
 
       for (let oy = Math.max(0, Math.round(baseY - radius)); oy <= Math.min(fine.h - h, Math.round(baseY + radius)); oy += 8) {
         for (let ox = Math.round(baseX - radius); ox <= Math.round(baseX + radius); ox += 8) {
-          const score = nccAt(q, stats, probes, fine, ox, oy, true);
-          if (score > fineBest.score) {
-            fineBest.score = score;
+          const ncc = nccAt(q, stats, probes, fine, ox, oy, true);
+          let combined = ncc;
+          if (lProbes && oProbes && fine.land) {
+            const ls = landScoreAt(
+              lProbes.px, lProbes.py, oProbes.px, oProbes.py,
+              fine.land, fine.w, fine.h, ox, oy, true
+            );
+            combined = isSparse ? (0.45 * ncc + 0.55 * ls) : (0.75 * ncc + 0.25 * ls);
+          }
+          if (combined > fineBest.combined) {
+            fineBest.combined = combined;
+            fineBest.score = ncc;
             fineBest.x = ox;
             fineBest.y = oy;
             fineBest.w = w;
@@ -515,11 +819,11 @@
     }
 
     fineBest.x = ((fineBest.x % fine.w) + fine.w) % fine.w;
-    return { ...fineBest, confidence: fineBest.score };
+    return { ...fineBest, confidence: Math.max(fineBest.score, fineBest.combined * 0.9) };
   }
 
   function sampleCropBackground(crop, width, height) {
-    if (!refImage || crop.confidence < 0.3 || crop.w <= 0 || crop.h <= 0) return null;
+    if (!refImage || crop.confidence < 0.25 || crop.w <= 0 || crop.h <= 0) return null;
     try {
       const natW = refImage.naturalWidth;
       const natH = refImage.naturalHeight;
@@ -552,8 +856,9 @@
   function refineCrop8k(workCanvas, crop, points) {
     if (!refImage || !refImage.naturalWidth || crop.confidence < 0.25) return crop;
 
-    const alignCanvas = cleanAlignmentCanvas(workCanvas);
-    const featUVs = buildFeatureProbeUVs(alignCanvas, points);
+    const { canvas: alignCanvas, mask: alignMask, bg } = cleanAlignmentCanvas(workCanvas);
+    const featInfo = buildFeatureProbeUVs(alignCanvas, points, alignMask, bg);
+    const featUVs = featInfo ? featInfo.allUVs : null;
     const natW = refImage.naturalWidth;
     const natH = refImage.naturalHeight;
     const scaleX8k = natW / refFine.w;
@@ -593,28 +898,22 @@
     blurGray(rGray, rw, rh);
     const refPatch = { w: rw, h: rh, gray: rGray };
 
-    // Identify bright white pixels (track lines, grid lines) in workCanvas so probes avoid them
-    const wCtx = workCanvas.getContext("2d", { willReadFrequently: true });
-    const wData = wCtx.getImageData(0, 0, workCanvas.width, workCanvas.height).data;
     const ww = workCanvas.width, wh = workCanvas.height;
-
     const aspect = ww / wh;
     const baseW = crop.w * scaleX8k * patchScale;
     const baseOx = (crop.x * scaleX8k - rx0) * patchScale;
     const baseOy = (crop.y * scaleY8k - ry0) * patchScale;
+    const pts = points || [];
 
     const filterProbes = (w, h, raw) => {
       const px = [], py = [];
       for (let k = 0; k < raw.n; k++) {
         const wx = Math.min(ww - 1, Math.max(0, Math.round((raw.px[k] / w) * ww)));
         const wy = Math.min(wh - 1, Math.max(0, Math.round((raw.py[k] / h) * wh)));
-        const wp = (wy * ww + wx) * 4;
-        const mn = Math.min(wData[wp], wData[wp + 1], wData[wp + 2]);
-        const mx = Math.max(wData[wp], wData[wp + 1], wData[wp + 2]);
-        if (mn >= 195 && mx - mn <= 35) continue; // skip bright white lines / gridlines
+        if (alignMask && alignMask[wy * ww + wx]) continue; // skip markers, blended lines & ringing halos
         let onDot = false;
-        for (let i = 0; i < points.length; i++) {
-          const p = points[i];
+        for (let i = 0; i < pts.length; i++) {
+          const p = pts[i];
           if (Math.hypot(wx - p.x, wy - p.y) <= p.dim * 1.2) {
             onDot = true;
             break;
@@ -622,7 +921,7 @@
         }
         if (!onDot) { px.push(raw.px[k]); py.push(raw.py[k]); }
       }
-      if (px.length < 40) return raw;
+      if (px.length < 24) return raw;
       return { px: new Int32Array(px), py: new Int32Array(py), n: px.length };
     };
 
@@ -784,6 +1083,61 @@
     return ((r >> 2) << 12) | ((g >> 2) << 6) | (b >> 2);
   }
 
+  // fast two-pass Chamfer 3-4 distance transform on a binary marker mask
+  function computeChamferDT(bin, w, h) {
+    const n = w * h;
+    const dt = new Float32Array(n);
+    const INF = 1e6;
+    for (let i = 0; i < n; i++) dt[i] = bin[i] ? INF : 0;
+
+    // forward pass
+    for (let y = 0; y < h; y++) {
+      const row = y * w;
+      for (let x = 0; x < w; x++) {
+        const i = row + x;
+        let v = dt[i];
+        if (!v) continue;
+        if (x > 0 && dt[i - 1] + 1 < v) v = dt[i - 1] + 1;
+        if (y > 0) {
+          const up = i - w;
+          if (dt[up] + 1 < v) v = dt[up] + 1;
+          if (x > 0 && dt[up - 1] + 1.414 < v) v = dt[up - 1] + 1.414;
+          if (x + 1 < w && dt[up + 1] + 1.414 < v) v = dt[up + 1] + 1.414;
+        }
+        dt[i] = v;
+      }
+    }
+    // backward pass
+    for (let y = h - 1; y >= 0; y--) {
+      const row = y * w;
+      for (let x = w - 1; x >= 0; x--) {
+        const i = row + x;
+        let v = dt[i];
+        if (!v) continue;
+        if (x + 1 < w && dt[i + 1] + 1 < v) v = dt[i + 1] + 1;
+        if (y + 1 < h) {
+          const dn = i + w;
+          if (dt[dn] + 1 < v) v = dt[dn] + 1;
+          if (x + 1 < w && dt[dn + 1] + 1.414 < v) v = dt[dn + 1] + 1.414;
+          if (x > 0 && dt[dn - 1] + 1.414 < v) v = dt[dn - 1] + 1.414;
+        }
+        dt[i] = v;
+      }
+    }
+    return dt;
+  }
+
+  // cosine similarity along the RGB ray from background ocean colour
+  // to separate anti-aliased pixels of the same marker from grey lines & adjacent categories
+  function cosBgSim(r, g, b, sr, sg, sb, bgR, bgG, bgB) {
+    const ar = r - bgR, ag = g - bgG, ab = b - bgB;
+    const br = sr - bgR, bg = sg - bgG, bb = sb - bgB;
+    const na = ar * ar + ag * ag + ab * ab;
+    const nb = br * br + bg * bg + bb * bb;
+    if (na < 1e-4 || nb < 1e-4) return -1;
+    return (ar * br + ag * bg + ab * bb) / Math.sqrt(na * nb);
+  }
+
   function detectAllPoints(imageData, palettes, expectedDotRadius, bgData) {
     const entries = buildGlobalPalette(palettes);
     if (!entries.length) return [];
@@ -795,7 +1149,9 @@
   // share a linear bounding dimension rather than raw pixel area
   function filterConsistentSizes(points, expectedDiam) {
     if (points.length < 3) return points;
-    const sizeWindows = [[0.42, 1.4], [0.28, 1.85], [0.18, 2.5]];
+    const sizeWindows = expectedDiam <= 8.5
+      ? [[0.35, 2.2], [0.25, 2.6]]
+      : [[0.42, 1.4], [0.28, 1.85], [0.18, 2.5]];
     let bestCluster = [];
 
     for (const [loF, hiF] of sizeWindows) {
@@ -851,7 +1207,29 @@
     const w = imageData.width, h = imageData.height;
     const d = imageData.data;
     const entries = lut.entries;
-    const r = Math.max(2, expectedDotRadius);
+    const r = Math.max(1.8, expectedDotRadius);
+    const smallMode = r <= 4.0;
+    const [bgR, bgG, bgB] = estimateBackgroundColor(d, w, h);
+
+    // binary marker mask + Chamfer distance transform so seeds stay centered inside merged chains
+    const nPix = w * h;
+    const markerBin = new Uint8Array(nPix);
+    const lumArr = new Float32Array(nPix);
+    const sprArr = new Uint8Array(nPix);
+    for (let i = 0, p = 0; i < nPix; i++, p += 4) {
+      const pr = d[p], pg = d[p + 1], pb = d[p + 2];
+      const lum = 0.299 * pr + 0.587 * pg + 0.114 * pb;
+      const mn = Math.min(pr, pg, pb), mx = Math.max(pr, pg, pb);
+      const spr = mx - mn;
+      lumArr[i] = lum;
+      sprArr[i] = spr;
+      if (lum < 68 || (lum >= 220 && spr <= 25)) continue;
+      const lutD = lut.dist[lutKey(pr, pg, pb)];
+      if (lutD > 130 * 130) continue;
+      const greyOk = Math.abs(pr - pg) < 14 && Math.abs(pg - pb) < 14 && lutD < 45 * 45;
+      if (spr >= (smallMode ? 22 : 18) || greyOk) markerBin[i] = 1;
+    }
+    const dt = computeChamferDT(markerBin, w, h);
 
     // tight inner cross stays inside small dots, triangles, and occluded circles
     const pIn = r > 14 ? 2 : 1;
@@ -892,12 +1270,10 @@
       return rdists[rdists.length >> 1];
     };
 
-    // white connector mask (used as a soft ranking signal)
-    const whiteMask = new Uint8Array(w * h);
-    for (let i = 0, p = 0; i < whiteMask.length; i++, p += 4) {
-      const mn = Math.min(d[p], d[p + 1], d[p + 2]);
-      const mx = Math.max(d[p], d[p + 1], d[p + 2]);
-      if (mn >= 215 && mx - mn <= 32) whiteMask[i] = 1;
+    // white/grey connector mask (used as a soft ranking signal)
+    const whiteMask = new Uint8Array(nPix);
+    for (let i = 0; i < nPix; i++) {
+      if (lumArr[i] >= 120 && sprArr[i] <= 42) whiteMask[i] = 1;
     }
 
     const candidates = [];
@@ -905,7 +1281,7 @@
     for (let y = margin; y < h - margin; y += step) {
       for (let x = margin; x < w - margin; x += step) {
         const idx = y * w + x;
-        if (lut.dist[lutKey(d[idx * 4], d[idx * 4 + 1], d[idx * 4 + 2])] > 130 * 130) continue;
+        if (!markerBin[idx]) continue;
 
         let sr = 0, sg = 0, sb = 0, sr2 = 0, sg2 = 0, sb2 = 0;
         const n = inOffsets.length;
@@ -915,16 +1291,40 @@
           sr += pr; sg += pg; sb += pb;
           sr2 += pr * pr; sg2 += pg * pg; sb2 += pb * pb;
         }
-        const mr = sr / n, mg = sg / n, mb = sb / n;
+        let mr = sr / n, mg = sg / n, mb = sb / n;
         const variance = Math.max(0, (sr2 - sr * sr / n) +
           (sg2 - sg * sg / n) + (sb2 - sb * sb / n)) / (3 * n);
         const stdIn = Math.sqrt(variance);
-        if (stdIn > 16) continue;
+        const isFlat = stdIn <= 16;
+
+        let usePeakColor = false;
+        if (!isFlat) {
+          if (!smallMode) continue;
+          // small-marker mode: allow local luminance/DT peaks (3x3 triangles & half-pixel dots)
+          const pLum = lumArr[idx], pDt = dt[idx];
+          let maxLum = pLum, maxDt = pDt;
+          for (let dy = -1; dy <= 1; dy++) {
+            const row = (y + dy) * w;
+            for (let dx = -1; dx <= 1; dx++) {
+              const ni = row + x + dx;
+              if (lumArr[ni] > maxLum) maxLum = lumArr[ni];
+              if (dt[ni] > maxDt) maxDt = dt[ni];
+            }
+          }
+          if (pLum < maxLum - 3 && pDt < maxDt - 0.1) continue;
+          if (sprArr[idx] < 28 || pLum < 92) continue;
+          usePeakColor = true;
+        }
+
+        if (usePeakColor) {
+          const p0 = idx * 4;
+          mr = d[p0]; mg = d[p0 + 1]; mb = d[p0 + 2];
+        }
 
         const luminance = 0.299 * mr + 0.587 * mg + 0.114 * mb;
         if (luminance < 65) continue;
         const spread = Math.max(mr, mg, mb) - Math.min(mr, mg, mb);
-        if (luminance >= 220 && spread <= 25) continue; // skip white connector lines
+        if (luminance >= 220 && spread <= 25) continue;
 
         const hit = nearestEntry(mr, mg, mb, entries);
         if (!hit.entry || hit.distance > 130 * 130) continue;
@@ -948,22 +1348,31 @@
         }
 
         const dist = Math.sqrt(hit.distance);
+        // Chamfer DT keeps seeds along true dot centers & ribbon centerlines
+        const dtBonus = Math.min(dt[idx], Math.max(2.5, r * 1.4)) * (smallMode ? 24 : 10);
+        const score = smallMode
+          ? (-dtBonus + dist * 0.5 + (usePeakColor ? 4 : stdIn * 0.8) - Math.min(20, contrast * 0.04) - luminance * 0.05)
+          : (dist + stdIn * 2.5 - inMatch * 4.5 - dtBonus * 0.6 - Math.min(20, contrast * 0.04));
+
         candidates.push({
           x: x, y: y, r: mr, g: mg, b: mb,
           spread: spread,
           stdIn: stdIn,
           inMatch: inMatch,
           dist: dist,
-          score: dist + stdIn * 2.5 - inMatch * 4.5 - Math.min(20, contrast * 0.04)
+          dtVal: dt[idx],
+          contrast: contrast,
+          usePeakColor: usePeakColor,
+          score: score
         });
       }
     }
 
-    // colour-aware NMS: preserves closely overlapping dots of the same or different colours
+    // colour-aware NMS
     candidates.sort((a, b) => a.score - b.score);
     const picked = [];
-    const sameSep2 = Math.pow(Math.max(3.5, r * 0.80), 2);
-    const diffSep2 = Math.pow(Math.max(3, r * 0.45), 2);
+    const sameSep2 = Math.pow(smallMode ? Math.max(2.9, r * 0.90) : Math.max(3.5, r * 0.80), 2);
+    const diffSep2 = Math.pow(smallMode ? Math.max(2.5, r * 0.45) : Math.max(3, r * 0.45), 2);
     for (const c of candidates) {
       if (picked.length >= 2000) break;
       let tooClose = false;
@@ -979,19 +1388,18 @@
       if (!tooClose) picked.push(c);
     }
 
-    // flood-fill each seed using its own colour, falling back to Voronoi-bounded
-    // segmentation when touching dots of the same colour merge together
+    // flood-fill each seed with optional Voronoi bounding and background-ray anti-aliasing match
     const rawPoints = [];
-    const half = Math.max(6, Math.round(r * 2.6));
+    const half = smallMode ? Math.max(3, Math.round(r * 1.45)) : Math.max(6, Math.round(r * 2.6));
     const colourTolerance2 = 38 * 38;
-    const maxRad = Math.max(3.5, r * 1.25);
+    const maxRad = smallMode ? Math.max(3.1, r * 1.35) : Math.max(3.5, r * 1.25);
     const maxRad2 = maxRad * maxRad;
     const neighborSearch2 = Math.pow(r * 3.2, 2);
     const bgRad = Math.max(6, Math.round(r));
     const bgStep = Math.max(1, Math.round(bgRad / 4));
     const minBoundedInMatch = r >= 4.5 ? 5 : 3;
 
-    const runFlood = (c, bounded, sameNeighbors) => {
+    const runFlood = (c, bounded, sameNeighbors, allowRayAA) => {
       const x0 = Math.max(0, c.x - half), x1 = Math.min(w - 1, c.x + half);
       const y0 = Math.max(0, c.y - half), y1 = Math.min(h - 1, c.y + half);
       const rw = x1 - x0 + 1, rh = y1 - y0 + 1;
@@ -1004,10 +1412,11 @@
       visited[start] = 1;
       stack[sp++] = start;
 
-      const pixLX = [], pixLY = [], pixR = [], pixG = [], pixB = [];
+      const pixLX = [], pixLY = [], pixR = [], pixG = [], pixB = [], pixTight = [];
       let count = 0, sx = 0, sy = 0, sr = 0, sg = 0, sb = 0;
       let minX = rw, maxX = 0, minY = rh, maxY = 0;
       let hitsBorder = 0;
+      const seedLum = 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
 
       while (sp > 0) {
         const idx = stack[--sp];
@@ -1033,10 +1442,19 @@
         const p = (gy * w + gx) * 4;
         const pr = d[p], pg = d[p + 1], pb = d[p + 2];
         const dr = pr - c.r, dg = pg - c.g, db = pb - c.b;
-        if (dr * dr + dg * dg + db * db > colourTolerance2) continue;
+        const d2 = dr * dr + dg * dg + db * db;
+        const isTight = d2 <= colourTolerance2;
 
-        // prevent pale coloured dots from leaking onto neutral white track lines
-        const pSpread = Math.max(pr, pg, pb) - Math.min(pr, pg, pb);
+        if (!isTight) {
+          if (!allowRayAA) continue;
+          const pLum = lumArr[gy * w + gx];
+          const pSpr = sprArr[gy * w + gx];
+          // keep anti-aliased edge pixels on the exact same background-blended colour ray
+          if (pLum < 68 || pLum > seedLum + 12 || pSpr < 22) continue;
+          if (cosBgSim(pr, pg, pb, c.r, c.g, c.b, bgR, bgG, bgB) < 0.993) continue;
+        }
+
+        const pSpread = sprArr[gy * w + gx];
         if (c.spread >= 28 && pSpread < 12) continue;
 
         pixLX.push(lx);
@@ -1044,6 +1462,7 @@
         pixR.push(pr);
         pixG.push(pg);
         pixB.push(pb);
+        pixTight.push(isTight ? 1 : 0);
         count++;
         sx += gx; sy += gy;
         sr += pr; sg += pg; sb += pb;
@@ -1071,7 +1490,7 @@
       if (count === 0) return null;
       const boxW = maxX - minX + 1, boxH = maxY - minY + 1;
       return {
-        x0, y0, rw, rh, pixLX, pixLY, pixR, pixG, pixB,
+        x0, y0, rw, rh, pixLX, pixLY, pixR, pixG, pixB, pixTight,
         count, sx, sy, sr, sg, sb,
         minX, maxX, minY, maxY, boxW, boxH,
         maxDim: Math.max(boxW, boxH),
@@ -1083,31 +1502,34 @@
 
     for (let idxC = 0; idxC < picked.length; idxC++) {
       const c = picked[idxC];
-      let res = runFlood(c, false, null);
-      if (!res || res.count < 7) continue;
+      const allowRayAA = smallMode && c.contrast >= 140;
+      const sameNeighbors = [];
+      for (let j = 0; j < picked.length; j++) {
+        if (j === idxC) continue;
+        const q = picked[j];
+        const dx = q.x - c.x, dy = q.y - c.y;
+        if (dx * dx + dy * dy > neighborSearch2) continue;
+        const cd2 = (q.r - c.r) * (q.r - c.r) + (q.g - c.g) * (q.g - c.g) + (q.b - c.b) * (q.b - c.b);
+        if (cd2 < 55 * 55 && (smallMode || q.inMatch >= minBoundedInMatch || q.score <= c.score + 10)) {
+          sameNeighbors.push(q);
+        }
+      }
 
-      let usedBounded = false;
+      let res = runFlood(c, smallMode && sameNeighbors.length > 0, sameNeighbors, allowRayAA);
+      const minCount = smallMode ? 4 : 7;
+      if (!res || res.count < minCount) continue;
+
+      let usedBounded = smallMode && sameNeighbors.length > 0;
       const isCompact =
         res.hitsBorder <= Math.max(3, res.count * 0.08) &&
         res.maxDim <= Math.max(6, r * 2.7) &&
         res.fill >= 0.44 && res.fill <= 1.02 &&
         res.aspect >= 0.65 && res.aspect <= 1.6;
 
-      if (!isCompact) {
+      if (!smallMode && !isCompact) {
         if (c.stdIn > (c.dist < 25 ? 12.5 : 8.5)) continue;
         if (c.inMatch < minBoundedInMatch) continue;
-        const sameNeighbors = [];
-        for (let j = 0; j < picked.length; j++) {
-          if (j === idxC) continue;
-          const q = picked[j];
-          const dx = q.x - c.x, dy = q.y - c.y;
-          if (dx * dx + dy * dy > neighborSearch2) continue;
-          const cd2 = (q.r - c.r) * (q.r - c.r) + (q.g - c.g) * (q.g - c.g) + (q.b - c.b) * (q.b - c.b);
-          if (cd2 < 55 * 55 && (q.inMatch >= minBoundedInMatch || q.score <= c.score + 10)) {
-            sameNeighbors.push(q);
-          }
-        }
-        res = runFlood(c, true, sameNeighbors);
+        res = runFlood(c, true, sameNeighbors, false);
         if (!res || res.count < 7) continue;
         if (res.fill < 0.44 || res.aspect < 0.28 || res.aspect > 3.5) continue;
         if ((res.aspect < 0.55 || res.aspect > 1.85) && c.stdIn > 6.0) continue;
@@ -1115,14 +1537,24 @@
       }
 
       const {
-        x0, y0, rw, rh, pixLX, pixLY, pixR, pixG, pixB,
+        x0, y0, rw, rh, pixLX, pixLY, pixR, pixG, pixB, pixTight,
         count, sx, sy, sr, sg, sb,
         minX, maxX, minY, maxY, maxDim, fill
       } = res;
 
-      const mr = sr / count, mg = sg / count, mb = sb / count;
+      // colour measurement: prefer tight core pixels (avoids darkening small AA triangles
+      // and avoids bleeding into brighter adjacent categories in tight chains)
+      let tR = 0, tG = 0, tB = 0, tN = 0;
+      for (let i = 0; i < count; i++) {
+        if (pixTight[i]) {
+          tR += pixR[i]; tG += pixG[i]; tB += pixB[i]; tN++;
+        }
+      }
+      const mr = tN ? tR / tN : sr / count;
+      const mg = tN ? tG / tN : sg / count;
+      const mb = tN ? tB / tN : sb / count;
 
-      // verify immediate exterior contrast just outside the bounding box (median tolerates chain neighbors)
+      // verify immediate exterior contrast just outside the bounding box
       const bx0 = Math.max(0, x0 + minX - 2), bx1 = Math.min(w - 1, x0 + maxX + 2);
       const by0 = Math.max(0, y0 + minY - 2), by1 = Math.min(h - 1, y0 + maxY + 2);
       const bxMid = (bx0 + bx1) >> 1, byMid = (by0 + by1) >> 1;
@@ -1141,40 +1573,45 @@
 
       const cx = sx / count, cy = sy / count;
 
-      // reject textured terrain patches (e.g. desert/coastlines) that lack a flat marker core
-      let coreCnt = 0;
-      const coreCheckTol2 = 18 * 18;
-      for (let i = 0; i < count; i++) {
-        const dr = pixR[i] - mr, dg = pixG[i] - mg, db = pixB[i] - mb;
-        if (dr * dr + dg * dg + db * db <= coreCheckTol2) coreCnt++;
-      }
-      const coreFrac = coreCnt / count;
-
-      const ixC = Math.min(w - 1, Math.max(0, Math.round(cx)));
-      const iyC = Math.min(h - 1, Math.max(0, Math.round(cy)));
-      let csR = 0, csG = 0, csB = 0, csR2 = 0, csG2 = 0, csB2 = 0, csN = 0;
-      for (let dy = -1; dy <= 1; dy++) {
-        const ny = iyC + dy;
-        if (ny < 0 || ny >= h) continue;
-        for (let dx = -1; dx <= 1; dx++) {
-          const nx = ixC + dx;
-          if (nx < 0 || nx >= w) continue;
-          const p = (ny * w + nx) * 4;
-          const pr = d[p], pg = d[p + 1], pb = d[p + 2];
-          csR += pr; csG += pg; csB += pb;
-          csR2 += pr * pr; csG2 += pg * pg; csB2 += pb * pb;
-          csN++;
+      // reject textured terrain patches; skip 3x3 exterior-including cenStd on tiny <=5px markers
+      let cenStd = 0;
+      let coreFrac = 1;
+      if (maxDim > 5 || !smallMode) {
+        let coreCnt = 0;
+        const coreCheckTol2 = 18 * 18;
+        for (let i = 0; i < count; i++) {
+          const dr = pixR[i] - mr, dg = pixG[i] - mg, db = pixB[i] - mb;
+          if (dr * dr + dg * dg + db * db <= coreCheckTol2) coreCnt++;
         }
+        coreFrac = coreCnt / count;
+
+        const ixC = Math.min(w - 1, Math.max(0, Math.round(cx)));
+        const iyC = Math.min(h - 1, Math.max(0, Math.round(cy)));
+        let csR = 0, csG = 0, csB = 0, csR2 = 0, csG2 = 0, csB2 = 0, csN = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+          const ny = iyC + dy;
+          if (ny < 0 || ny >= h) continue;
+          for (let dx = -1; dx <= 1; dx++) {
+            const nx = ixC + dx;
+            if (nx < 0 || nx >= w) continue;
+            const p = (ny * w + nx) * 4;
+            const pr = d[p], pg = d[p + 1], pb = d[p + 2];
+            csR += pr; csG += pg; csB += pb;
+            csR2 += pr * pr; csG2 += pg * pg; csB2 += pb * pb;
+            csN++;
+          }
+        }
+        cenStd = csN ? Math.sqrt(Math.max(0,
+          (csR2 - csR * csR / csN) + (csG2 - csG * csG / csN) + (csB2 - csB * csB / csN)
+        ) / (3 * csN)) : 0;
+
+        const maxCenStd = r < 3.5 ? 14 : 8.5;
+        if (!smallMode && (cenStd > maxCenStd || coreFrac < 0.62)) continue;
+        if (!smallMode && borderContrast < 120 && (cenStd > 5.0 || coreFrac < 0.72)) continue;
+        if (smallMode && borderContrast < 120 && (cenStd > 14 || coreFrac < 0.45)) continue;
       }
-      const cenStd = csN ? Math.sqrt(Math.max(0,
-        (csR2 - csR * csR / csN) + (csG2 - csG * csG / csN) + (csB2 - csB * csB / csN)
-      ) / (3 * csN)) : 0;
 
-      const maxCenStd = r < 3.5 ? 14 : 8.5;
-      if (cenStd > maxCenStd || coreFrac < 0.62) continue;
-      if (borderContrast < 120 && (cenStd > 5.0 || coreFrac < 0.72)) continue;
-
-      // check against background (and reject static terrain like salt flats)
+      // check against background (reject static terrain like salt flats)
       let minBgDist = Infinity;
       if (bgData) {
         let minBgDist2 = Infinity;
@@ -1192,14 +1629,14 @@
         if (minBgDist < 42 && cenStd > 2.0 && borderContrast < 180) continue;
       }
 
-      // use crisp core pixels (<= 26 RGB dist from marker mean) to classify triangle vs circle vs square
+      // shape classification: triangle vs circle vs square
       const coreTol2 = 26 * 26;
       const coreIdx = [];
       for (let i = 0; i < count; i++) {
         const dr = pixR[i] - mr, dg = pixG[i] - mg, db = pixB[i] - mb;
         if (dr * dr + dg * dg + db * db <= coreTol2) coreIdx.push(i);
       }
-      const useCore = coreIdx.length >= 6;
+      const useCore = coreIdx.length >= 6 && !smallMode;
       const sCount = useCore ? coreIdx.length : count;
       let sMinX = rw, sMaxX = 0, sMinY = rw + h, sMaxY = 0;
       for (let k = 0; k < sCount; k++) {
@@ -1217,24 +1654,89 @@
       const topCut = sMinY + sBoxH / 3;
       const botCut = sMaxY - sBoxH / 3;
       let topMin = rw, topMax = -1, botMin = rw, botMax = -1;
+      let topMass = 0, botMass = 0;
       for (let k = 0; k < sCount; k++) {
         const i = useCore ? coreIdx[k] : k;
         const lx = pixLX[i], ly = pixLY[i];
+        const pLum = Math.max(0, (0.299 * pixR[i] + 0.587 * pixG[i] + 0.114 * pixB[i]) - 60) / 195;
         if (ly <= topCut) {
           if (lx < topMin) topMin = lx;
           if (lx > topMax) topMax = lx;
+          topMass += pLum;
         }
         if (ly >= botCut) {
           if (lx < botMin) botMin = lx;
           if (lx > botMax) botMax = lx;
+          botMass += pLum;
         }
       }
       const topW = topMax >= topMin ? topMax - topMin + 1 : 0;
       const botW = botMax >= botMin ? botMax - botMin + 1 : 0;
-      const isTriangle = !usedBounded && (
+
+      let isTriangle = !usedBounded && (
         (sFill < 0.66 && botW > topW * 1.25) ||
-        (sFill < 0.78 && botW > topW * 1.55)
+        (sFill < 0.78 && botW > topW * 1.55) ||
+        (smallMode && sCount <= 9 && sBoxH >= 2 && sBoxW <= 4 && (botW > topW || botMass > topMass * 1.35))
       );
+
+      // scale-invariant alpha-ray shape descriptor for small markers (handles 3x3 AA triangles
+      // even when touching a white connector line or neighboring circle)
+      let alphaArea = sCount, alphaComDy = 0, alphaBotTop = 1;
+      if (smallMode) {
+        const ixS = Math.min(w - 1, Math.max(0, Math.round(cx)));
+        const iyS = Math.min(h - 1, Math.max(0, Math.round(cy)));
+        let pkR = mr, pkG = mg, pkB = mb, pkD = -1;
+        for (let dy = -1; dy <= 1; dy++) {
+          const ny = iyS + dy;
+          if (ny < 0 || ny >= h) continue;
+          for (let dx = -1; dx <= 1; dx++) {
+            const nx = ixS + dx;
+            if (nx < 0 || nx >= w) continue;
+            const pp = (ny * w + nx) * 4;
+            const dd = Math.hypot(d[pp] - bgR, d[pp + 1] - bgG, d[pp + 2] - bgB);
+            if (dd > pkD) { pkD = dd; pkR = d[pp]; pkG = d[pp + 1]; pkB = d[pp + 2]; }
+          }
+        }
+        const vr = pkR - bgR, vg = pkG - bgG, vb = pkB - bgB;
+        const v2 = vr * vr + vg * vg + vb * vb;
+        if (v2 > 400) {
+          let aSum = 0, aCnt = 0, ySum = 0, yMin = 99, yMax = -1;
+          const rowSum = [0, 0, 0, 0, 0];
+          for (let dy = -2; dy <= 2; dy++) {
+            const ny = iyS + dy;
+            if (ny < 0 || ny >= h) continue;
+            const rIdx = dy + 2;
+            for (let dx = -2; dx <= 2; dx++) {
+              const nx = ixS + dx;
+              if (nx < 0 || nx >= w) continue;
+              const pp = (ny * w + nx) * 4;
+              const ar = d[pp] - bgR, ag = d[pp + 1] - bgG, ab = d[pp + 2] - bgB;
+              const a = Math.max(0, Math.min(1, (ar * vr + ag * vg + ab * vb) / v2));
+              if (a < 0.25) continue;
+              const er = d[pp] - (bgR + a * vr);
+              const eg = d[pp + 1] - (bgG + a * vg);
+              const eb = d[pp + 2] - (bgB + a * vb);
+              if (er * er + eg * eg + eb * eb > 35 * 35) continue; // ignore neutral white line
+              rowSum[rIdx] += a;
+              if (a >= 0.45) {
+                aCnt++;
+                aSum += a;
+                ySum += a * rIdx;
+                if (rIdx < yMin) yMin = rIdx;
+                if (rIdx > yMax) yMax = rIdx;
+              }
+            }
+          }
+          alphaArea = aCnt;
+          if (aSum > 0 && yMax >= yMin) {
+            alphaComDy = (ySum / aSum) - 0.5 * (yMin + yMax);
+            alphaBotTop = rowSum[yMin] > 0 ? (rowSum[yMax] / rowSum[yMin]) : 9.9;
+          }
+        }
+        if (alphaArea > 0 && alphaArea <= 9 && alphaComDy > 0.14 && alphaBotTop > 1.2) {
+          isTriangle = true;
+        }
+      }
       const isSquare = !usedBounded && !isTriangle && (
         sFill >= 0.93 || (sMaxDim >= 8 && sFill >= 0.91)
       );
@@ -1274,6 +1776,9 @@
         dim: maxDim,
         fill: fill,
         isTriangle: isTriangle,
+        alphaArea: alphaArea,
+        alphaComDy: alphaComDy,
+        alphaBotTop: alphaBotTop,
         usedBounded: usedBounded,
         occluded: false,
         contrast: borderContrast,
@@ -1295,7 +1800,7 @@
         const dx = q.x - p.x, dy = q.y - p.y;
         const cd2 = (q.mr - p.mr) * (q.mr - p.mr) + (q.mg - p.mg) * (q.mg - p.mg) + (q.mb - p.mb) * (q.mb - p.mb);
         const minSep = cd2 < 45 * 45
-          ? Math.min(r * 0.80, 0.45 * Math.max(q.dim, p.dim))
+          ? Math.min(smallMode ? r * 0.85 : r * 0.80, 0.45 * Math.max(q.dim, p.dim))
           : 0.35 * Math.min(q.dim, p.dim);
         if (dx * dx + dy * dy < minSep * minSep) {
           dup = true;
@@ -1419,7 +1924,7 @@
           cluster = cluster.filter((p) =>
             p.domDist <= 34 ||
             (p.domDist <= 48 && p.contrast >= 130) ||
-            (p.cenStd <= 2.5 && p.contrast >= 140 && p.domDist <= 85)
+            (p.contrast >= 140 && p.domDist <= 85 && (p.cenStd <= 2.5 || (smallMode && p.dim <= 5)))
           );
           cluster.forEach((p) => {
             if (p.domHit) {
@@ -1432,6 +1937,24 @@
         } else {
           cluster = cluster.filter((p) => p.contrast >= 95 && p.distance <= 115);
         }
+      }
+    }
+
+    // scale-invariant small-marker triangle refinement: triangles inscribed in the
+    // same bounding box as circles carry ~40-60% of the circle's alpha-projected area
+    // and shift their weighted vertical centroid downward toward their flat base
+    if (smallMode && cluster.length >= 4) {
+      const areas = cluster.map((p) => p.alphaArea || p.count).sort((a, b) => a - b);
+      const medArea = areas[areas.length >> 1];
+      if (medArea >= 10) {
+        cluster.forEach((p) => {
+          if (p.stage === "Tropical cyclone" && !p.occluded &&
+            p.alphaArea > 0 && p.alphaArea <= medArea * 0.62 &&
+            p.alphaComDy > 0.12 && p.alphaBotTop > 1.2) {
+            p.isTriangle = true;
+            p.stage = "Extratropical cyclone";
+          }
+        });
       }
     }
 
@@ -1451,7 +1974,7 @@
       const isoThresh = Math.max(medDim * 7, medNN * 4.5);
       const kept = cluster.filter((p, i) => {
         if (nns[i] <= isoThresh) return true;
-        const suspect = p.stdIn > 3.5 || p.cenStd > 2.5 || p.dim < medDim * 0.85 || p.contrast < 150 || p.minBgDist < 38;
+        const suspect = p.stdIn > 3.5 || p.cenStd > 2.5 || p.dim < medDim * 0.85 || p.contrast < 150 || p.minBgDist < 38 || p.distance > 65;
         return !suspect;
       });
       if (kept.length >= 3) cluster = kept;
@@ -1475,8 +1998,8 @@
       const dx = pb.x - pa.x, dy = pb.y - pa.y;
       const dist = Math.hypot(dx, dy);
       if (dist < 1) return { lf: 1, gap: 0 };
-      const ra = Math.max(3.5, pa.dim * 0.65);
-      const rb = Math.max(3.5, pb.dim * 0.65);
+      const ra = Math.max(2.5, pa.dim * 0.65);
+      const rb = Math.max(2.5, pb.dim * 0.65);
       const gap = dist - ra - rb;
       if (gap <= 2.0 || !d) return { lf: 1, gap };
 
@@ -1498,7 +2021,8 @@
             const R = d[idx], G = d[idx + 1], B = d[idx + 2];
             const mn = Math.min(R, G, B), mx = Math.max(R, G, B);
             const lum = 0.299 * R + 0.587 * G + 0.114 * B;
-            if (lum >= 145 && mx - mn <= 40) {
+            // lowered threshold recognizes alpha-blended grey lines on low-res thumbnails
+            if (lum >= 110 && mx - mn <= 45) {
               hit = true;
               break;
             }
@@ -1940,7 +2464,7 @@
         ? " Marker colours differed slightly from built-in scales, so double-check intensities."
         : "";
       setStatus(
-        `Imported ${data.length} track ${noun}${scaleNote} (wind speeds estimated from marker colours).${approxNote}`
+        `Imported ${data.length} track ${noun}${scaleNote} (wind speeds estimated from marker colours).${approxNote} `
       );
     } catch (err) {
       console.error("Image import failed:", err);
